@@ -1,0 +1,89 @@
+"""Write SYNTHETIC sample files shaped like the FRA exports.
+
+These are invented crossings around Wichita, KS, for development and tests
+only. Crossing ids start with "SYN" so they can never be mistaken for real
+FRA records. Build real data with `python -m railxing.fetch` instead.
+
+    python sample/make_sample.py
+"""
+
+import csv
+import os
+import random
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+INV_HEADER = [
+    "CrossingID", "Latitude", "Longitude", "StateName", "CountyName", "CityName",
+    "Street", "HighwayName", "RailroadName", "CrossingPosition", "CrossingType",
+    "CrossingClosed", "HumpCrossing", "LowGroundClearanceSigns", "RoadwayPaved",
+    "CrossingSurface", "WarningDevice", "TotalDailyTrains", "MaxTimetableSpeed",
+    "MainTracks", "AADT", "PercentTrucks",
+]
+INC_HEADER = [
+    "GradeCrossingID", "Date", "Year4", "HighwayUser", "HighwayUserPosition",
+    "TotalKilled", "TotalInjured",
+]
+
+# Hand-placed hazards: (id, lat, lon, street, hump, w10_5, paved, incidents)
+# incidents: list of (year, user, position, killed, injured)
+HAZARDS = [
+    ("SYN0001A", 37.6872, -97.3301, "Synthetic Hump Rd", "Y", "2", "Y",
+     [(2019, "Truck-trailer", "Stalled or stuck on crossing", 0, 0),
+      (2022, "Truck-trailer", "Stalled or stuck on crossing", 0, 1)]),
+    ("SYN0002B", 37.7210, -97.2905, "Synthetic Sign Ave", "N", "1", "Y", []),
+    ("SYN0003C", 37.6501, -97.4012, "Synthetic Strike St", "N", "0", "Y",
+     [(2017, "Automobile", "Moving over crossing", 1, 0),
+      (2020, "Pick-up truck", "Moving over crossing", 0, 2),
+      (2023, "Automobile", "Stopped on crossing", 0, 0)]),
+    ("SYN0004D", 37.7404, -97.3710, "Synthetic Gravel Ln", "N", "0", "N",
+     [(2008, "Truck", "Stalled or stuck on crossing", 0, 0)]),
+    ("SYN0005E", 37.6950, -97.2400, "Synthetic Old Hit Rd", "N", "0", "Y",
+     [(1996, "Automobile", "Moving over crossing", 0, 1)]),
+    # Closed and grade-separated crossings: must be dropped by the pipeline.
+    ("SYN0006F", 37.7000, -97.3000, "Synthetic Closed Rd", "Y", "1", "Y", []),
+    ("SYN0007G", 37.7100, -97.3100, "Synthetic Overpass", "Y", "1", "Y", []),
+]
+
+
+def main():
+    rng = random.Random(57)
+    inv_rows, inc_rows = [], []
+    for cid, lat, lon, street, hump, w105, paved, incs in HAZARDS:
+        closed = "Y" if cid == "SYN0006F" else "N"
+        position = "3" if cid == "SYN0007G" else "1"
+        inv_rows.append([cid, lat, lon, "KS", "SEDGWICK", "WICHITA", street, "", "SYNTHETIC RR",
+                         position, "3", closed, hump, w105, paved, "8" if paved == "N" else "4",
+                         "7", "12", "40", "1", "2400", "15"])
+        for year, user, pos, k, i in incs:
+            inc_rows.append([cid, f"{year}-06-15", year, user, pos, k, i])
+    # Background of ordinary crossings along a few synthetic rail lines.
+    n = 8
+    for line in range(6):
+        lat0 = 37.55 + line * 0.05
+        for j in range(40):
+            lat = lat0 + rng.uniform(-0.01, 0.01)
+            lon = -97.55 + j * 0.0125
+            cid = f"SYN{100 + line * 40 + j:04d}{chr(65 + j % 26)}"
+            wd = rng.choice(["3", "3", "4", "7", "8", "8"])
+            inv_rows.append([cid, round(lat, 6), round(lon, 6), "KS", "SEDGWICK", "WICHITA",
+                             f"Synthetic Rd {n}", "", "SYNTHETIC RR", "1", rng.choice(["3", "3", "4"]),
+                             "N", "N", "0", "Y", "4", wd, rng.randint(1, 30), rng.choice([25, 40, 60]),
+                             1, rng.randint(100, 9000), rng.randint(2, 25)])
+            n += 1
+            if rng.random() < 0.04:
+                inc_rows.append([cid, "2015-03-02", 2015, "Automobile", "Moving over crossing", 0, 0])
+
+    with open(os.path.join(HERE, "inventory_SYNTHETIC.csv"), "w", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(INV_HEADER)
+        w.writerows(inv_rows)
+    with open(os.path.join(HERE, "incidents_SYNTHETIC.csv"), "w", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(INC_HEADER)
+        w.writerows(inc_rows)
+    print(f"{len(inv_rows)} synthetic crossings, {len(inc_rows)} synthetic incidents")
+
+
+if __name__ == "__main__":
+    main()

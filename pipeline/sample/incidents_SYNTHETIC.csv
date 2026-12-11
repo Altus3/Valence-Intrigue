@@ -1,0 +1,22 @@
+GradeCrossingID,Date,Year4,HighwayUser,HighwayUserPosition,TotalKilled,TotalInjured
+SYN0001A,2019-06-15,2019,Truck-trailer,Stalled or stuck on crossing,0,0
+SYN0001A,2022-06-15,2022,Truck-trailer,Stalled or stuck on crossing,0,1
+SYN0003C,2017-06-15,2017,Automobile,Moving over crossing,1,0
+SYN0003C,2020-06-15,2020,Pick-up truck,Moving over crossing,0,2
+SYN0003C,2023-06-15,2023,Automobile,Stopped on crossing,0,0
+SYN0004D,2008-06-15,2008,Truck,Stalled or stuck on crossing,0,0
+SYN0005E,1996-06-15,1996,Automobile,Moving over crossing,0,1
+SYN0120U,2015-03-02,2015,Automobile,Moving over crossing,0,0
+SYN0122W,2015-03-02,2015,Automobile,Moving over crossing,0,0
+SYN0158S,2015-03-02,2015,Automobile,Moving over crossing,0,0
+SYN0181B,2015-03-02,2015,Automobile,Moving over crossing,0,0
+SYN0208C,2015-03-02,2015,Automobile,Moving over crossing,0,0
+SYN0223D,2015-03-02,2015,Automobile,Moving over crossing,0,0
+SYN0256K,2015-03-02,2015,Automobile,Moving over crossing,0,0
+SYN0269J,2015-03-02,2015,Automobile,Moving over crossing,0,0
+SYN0273N,2015-03-02,2015,Automobile,Moving over crossing,0,0
+SYN0289D,2015-03-02,2015,Automobile,Moving over crossing,0,0
+SYN0294I,2015-03-02,2015,Automobile,Moving over crossing,0,0
+SYN0296K,2015-03-02,2015,Automobile,Moving over crossing,0,0
+SYN0298M,2015-03-02,2015,Automobile,Moving over crossing,0,0
+SYN0314O,2015-03-02,2015,Automobile,Moving over crossing,0,0

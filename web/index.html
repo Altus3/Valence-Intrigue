@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Railxing: rail crossing hazards for semi trucks</title>
+  </head>
+  <body>
+    <aside id="panel">
+      <header>
+        <h1>Railxing</h1>
+        <p class="tag">Rail crossing hazards for semi trucks</p>
+      </header>
+
+      <div id="data-status" class="status">Loading crossing data…</div>
+
+      <form id="route-form">
+        <label>From
+          <span class="field">
+            <input id="from" placeholder="City, address, or lat,lon" autocomplete="off" />
+            <button type="button" class="pick" data-target="from" title="Pick on map">Map</button>
+          </span>
+        </label>
+        <label>To
+          <span class="field">
+            <input id="to" placeholder="City, address, or lat,lon" autocomplete="off" />
+            <button type="button" class="pick" data-target="to" title="Pick on map">Map</button>
+          </span>
+        </label>
+        <fieldset class="profile">
+          <legend>Trailer</legend>
+          <label><input type="radio" name="profile" value="low" checked /> Low clearance (lowboy, drop deck, car hauler, moving van)</label>
+          <label><input type="radio" name="profile" value="standard" /> Standard (dry van, reefer, flatbed)</label>
+        </fieldset>
+        <div class="row">
+          <button type="submit" id="plan">Check route</button>
+          <label class="file">Import GPX / GeoJSON<input type="file" id="route-file" accept=".gpx,.geojson,.json" /></label>
+        </div>
+      </form>
+
+      <div id="message" role="status"></div>
+      <section id="routes"></section>
+      <section id="crossings"></section>
+
+      <footer>
+        Source: FRA Crossing Inventory (Form 6180.71) and Highway-Rail Grade Crossing
+        Incident reports (Form 6180.57). A planning aid only: inventory records can be
+        out of date, and an unflagged crossing is not a guarantee of clearance. Obey
+        posted signs.
+      </footer>
+    </aside>
+    <main id="map"></main>
+    <div id="legend">
+      <div><i class="dot high"></i>High</div>
+      <div><i class="dot medium"></i>Medium</div>
+      <div><i class="dot low"></i>Low</div>
+      <div><i class="dot none"></i>No flags</div>
+      <small>All crossings appear from zoom 11</small>
+    </div>
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>

@@ -1,0 +1,9 @@
+node_modules/
+dist/
+__pycache__/
+*.pyc
+.venv/
+# Raw FRA downloads (large) and generated full-national data
+pipeline/raw/
+web/public/data/
+!web/public/data/.gitkeep
