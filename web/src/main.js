@@ -2,7 +2,8 @@ import L from "leaflet";
 import "leaflet/dist/leaflet.css";
 import "./style.css";
 import {
-  METERS_PER_MILE, cumulative, effectiveLevel, effectiveScore, matchCrossings, tileKey, tilesForRoute,
+  ALERT_LABEL, METERS_PER_MILE, alertsFor, cumulative, effectiveLevel, effectiveScore, matchCrossings,
+  tileKey, tilesForRoute,
 } from "./geo.js";
 import { parseRouteFile } from "./routefile.js";
 import { CONFIG, CrossingData, geocode, route } from "./services.js";
@@ -68,6 +69,9 @@ function popupHtml(c) {
     c.sp != null && `Max train speed: ${esc(c.sp)} mph`,
     c.tk != null && `Main tracks: ${esc(c.tk)}`,
     c.pt != null && `Trucks: ${esc(c.pt)}% of traffic`,
+    c.ix != null && `Nearest intersection: ${c.ix ? `${esc(c.ix)} ft` : "at the crossing"}` +
+      (c.ia != null ? `, ${esc(c.ia)}° turn` : ""),
+    c.sd != null && `Room past the tracks before a stop: ${esc(c.sd)} ft`,
     c.pv && "Private crossing",
   ].filter(Boolean);
   const reasons = (c.r || []).map((r) => `<li>${esc(r)}</li>`).join("");
@@ -76,10 +80,19 @@ function popupHtml(c) {
       <div class="pop-head"><span class="badge ${lv}">${LEVEL_LABEL[lv]}</span>
         <b>Crossing ${esc(c.id)}</b></div>
       ${place ? `<div>${place}</div>` : ""}
-      <div class="scores">Clearance risk ${c.cl || 0}/100 · Strike history ${c.sk || 0}/100</div>
+      ${alertChips(c)}
+      <div class="scores">Clearance risk ${c.cl || 0}/100 · Strike history ${c.sk || 0}/100${
+        c.tu ? ` · Tight turn ${c.tu}/100` : ""}${c.sg ? ` · Stop past tracks ${c.sg}/100` : ""}</div>
       ${reasons ? `<ul>${reasons}</ul>` : `<p class="muted">No hazard flags in FRA records.</p>`}
       ${facts.length ? `<div class="facts">${facts.join("<br>")}</div>` : ""}
     </div>`;
+}
+
+function alertChips(c) {
+  const keys = alertsFor(c, state.profile);
+  return keys.length
+    ? `<div class="alerts">${keys.map((k) => `<span class="alert ${k}">${ALERT_LABEL[k]}</span>`).join("")}</div>`
+    : "";
 }
 
 function addMarker(layer, c, emphasis = false) {
@@ -136,8 +149,11 @@ function setMessage(text, kind = "") {
 }
 
 function summarize(matches) {
-  const counts = { high: 0, medium: 0, low: 0, none: 0 };
-  for (const m of matches) counts[effectiveLevel(m.crossing, state.profile)]++;
+  const counts = { high: 0, medium: 0, low: 0, none: 0, turn: 0, storage: 0 };
+  for (const m of matches) {
+    counts[effectiveLevel(m.crossing, state.profile)]++;
+    for (const k of alertsFor(m.crossing, state.profile)) if (k in counts) counts[k]++;
+  }
   return counts;
 }
 
@@ -199,6 +215,10 @@ function render() {
           <span class="badge low">${r.counts.low} low</span>
           <span class="muted">${r.matches.length} crossings</span>
         </div>
+        ${r.counts.turn || r.counts.storage ? `<div class="counts">
+          ${r.counts.turn ? `<span class="alert turn">${r.counts.turn} tight turn</span>` : ""}
+          ${r.counts.storage ? `<span class="alert storage">${r.counts.storage} stop past tracks</span>` : ""}
+        </div>` : ""}
       </button>`).join("")
     : "";
   document.querySelectorAll(".route-card").forEach((el) =>
@@ -219,6 +239,7 @@ function render() {
       return `<li data-id="${esc(c.id)}">
         <div class="mile">mi ${(m.along / METERS_PER_MILE).toFixed(1)}</div>
         <div><span class="badge ${lv}">${LEVEL_LABEL[lv]}</span> ${place || "Crossing " + esc(c.id)}
+          ${alertChips(c)}
           <div class="reasons">${(c.r || []).map(esc).join(" · ")}</div></div></li>`;
     }).join("")}</ol>
     ${list.length && clean ? `<p class="muted">${clean} other crossing${clean > 1 ? "s on this route have" : " on this route has"} no flags.</p>` : ""}`;

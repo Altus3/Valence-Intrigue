@@ -53,13 +53,65 @@ INVENTORY_COLUMNS = {
     "angle": ["SmallestCrossingAngle", "CrossingAngle", "XingAngle"],
     # Consequence indicators
     "warning_device": ["WarningDevice", "WdCode", "WarningDeviceCode", "TypeOfWarningDevice"],
-    "gates": ["GateArmsRoadway", "Gates", "GateArms", "GateConf"],
+    "gates": ["GateArmsRoadway", "Gates", "GateArms", "CountOfRoadwayGateArms", "GateConf"],
     "daily_trains": ["TotalDailyTrains", "TotalTrains", "DailyTrains"],
     "day_thru": ["DayThru", "DaytimeThroughTrains"],
     "night_thru": ["NghtThru", "NightThru", "NighttimeThroughTrains"],
     "max_speed": ["MaxTimetableSpeed", "MaxTtSpd", "MaxSpeed"],
     "tracks": ["MainTracks", "MainTrk", "TotalTracks"],
     "aadt": ["AADT", "Aadt", "AnnualAverageDailyTraffic"],
+    # Turning and stopping near the crossing. GCIS field names (FRA GCIS Data
+    # Dictionary v3.2) come first, then Socrata-style display names.
+    # Part IV.6: intersecting roadway within 500 feet? (1 yes, 2 no) and its
+    # approximate distance in feet.
+    "intersection_near": [
+        "HwyNear", "IntersectingRoadwayWithin500Feet", "IntersectingRoadway",
+        "IntersectingRoadwayWithin500Ft",
+    ],
+    "intersection_distance": [
+        "HwynDist", "IntersectingRoadwayDistance", "ApproximateIntersectingRoadwayDistance",
+        "IntersectingRoadwayDistanceFeet",
+    ],
+    # Part III.4.A: does the nearby highway intersection have traffic signals?
+    "intersection_signals": [
+        "HwynrSig", "NearbyIntersectionTrafficSignals", "DoesNearbyHwyIntersectionHaveTrafficSignals",
+        "NearbyHighwayIntersectionHasTrafficSignals", "HighwayTrafficSignalsNearbyIntersection",
+    ],
+    # Part III.3.H: highway traffic signals controlling the crossing.
+    "traffic_signals_control": [
+        "HwyTrafSignl", "HighwayTrafficSignalsControllingCrossing", "HighwayTrafficSignals",
+    ],
+    # Part III.4.B: 1 not interconnected, 2 for traffic signals, 3 for warning signs.
+    "interconnection": [
+        "Intrprmp", "HwyTrafficSignalInterconnection", "HighwayTrafficSignalInterconnection",
+        "TrafficSignalInterconnection",
+    ],
+    # Part III.4.C: 1 simultaneous, 2 advance (older layouts: yes/no).
+    "preemption": [
+        "PrempType", "HwyTrafficSignalPreemption", "HighwayTrafficSignalPreemption",
+        "TrafficSignalPreemption",
+    ],
+    # Part III.5: highway traffic pre-signals, with storage and stop line
+    # distances in feet.
+    "pre_signals": ["HwtrfPsig", "HighwayTrafficPreSignals", "HwyTrafficPreSignals", "PreSignals"],
+    "storage_distance": [
+        "HwtrfPsigsdis", "HighwayTrafficPreSignalsStorageDistance", "PreSignalsStorageDistance",
+        "StorageDistance",
+    ],
+    "stop_line_distance": [
+        "HwtrfPsiglndis", "HighwayTrafficPreSignalsStopLineDistance", "PreSignalsStopLineDistance",
+        "StopLineDistance",
+    ],
+    # Part III.3: signal hardware a turning trailer can strike.
+    "mast_lights": ["FlashPost", "MastMountedFlashingLights", "MastMountedFlashingLightsCount"],
+    "cantilevers": [
+        "FlashOv", "CantileveredFlashingLightStructuresOverTrafficLane",
+        "CountOfCantileveredFlashingLightStructuresOverTrafficLane",
+    ],
+    "cantilevers_off_lane": [
+        "FlashNov", "CantileveredFlashingLightStructuresNotOverTrafficLane",
+        "CountOfCantileveredFlashingLightStructuresNotOverTrafficLane",
+    ],
     "pct_trucks": ["PercentTrucks", "PctTruk", "EstimatedPercentTrucks"],
 }
 
@@ -75,3 +127,16 @@ INCIDENT_COLUMNS = {
     "killed": ["TotalKilledForm57", "TotalKilled", "TotKld", "Killed"],
     "injured": ["TotalInjuredForm57", "TotalInjured", "TotInj", "Injured"],
 }
+
+# OpenStreetMap road geometry, used to measure how far each crossing is from
+# the next intersection, how sharp the turn there is, and how far a traffic
+# signal or stop sign sits past the tracks. The FRA inventory has no turn
+# geometry and does not record stop signs past the crossing.
+OVERPASS_URL = "https://overpass-api.de/api/interpreter"
+OSM_TILE_DEG = 0.5        # Overpass query size; dense metros may need 0.25
+OSM_SEARCH_M = 160        # roads within this many meters of a crossing are fetched
+OSM_WALK_M = 150          # how far along the road to look past the crossing
+OSM_MATCH_M = 50          # OSM crossing to FRA crossing match radius
+OSM_SIBLING_M = 40        # crossing nodes this close on one road are one crossing (multi-track)
+# Tags that may carry the USDOT/FRA crossing number on an OSM crossing node.
+OSM_REF_TAGS = ["ref:usdot", "ref:fra", "usdot:ref", "fra:ref", "ref:crossing"]

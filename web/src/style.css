@@ -77,6 +77,14 @@ button.pick { font-size: 12px; padding: 6px 8px; }
 .best { font-size: 11px; font-weight: 600; color: #1a7f37; background: #dafbe1; padding: 2px 6px; border-radius: 10px; }
 .counts { display: flex; gap: 6px; align-items: center; margin-top: 6px; flex-wrap: wrap; }
 
+.alerts { display: flex; gap: 4px; flex-wrap: wrap; margin: 4px 0 2px; }
+.alert {
+  display: inline-block; font-size: 11px; font-weight: 600; line-height: 1; padding: 3px 6px;
+  border-radius: 10px; border: 1px solid var(--line); background: #f6f8fa; color: var(--ink); white-space: nowrap;
+}
+.alert.turn { background: #fff1e5; border-color: #f5c9a3; color: #8a3b00; }
+.alert.storage { background: #fdecec; border-color: #f2b8b8; color: #8f1d1d; }
+
 .xings { list-style: none; padding: 0; margin: 0; }
 .xings li {
   display: grid; grid-template-columns: 58px 1fr; gap: 8px; padding: 8px 4px;

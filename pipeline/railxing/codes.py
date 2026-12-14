@@ -184,3 +184,21 @@ def is_unconsolidated_surface(value):
     if "8" in codes:
         return True
     return any(w in v for w in ("UNCONSOLIDATED", "GRAVEL", "DIRT"))
+
+
+def positive_float(value):
+    """A distance in feet. Blank, zero and negative mean unknown (None)."""
+    f = parse_float(value)
+    return f if f is not None and f > 0 else None
+
+
+def is_interconnected_for_signals(interconnection_value, preemption_value):
+    """True if the crossing is tied to a highway traffic signal so the signal
+    clears the tracks when a train comes (Form 71 Part III.4.B/C)."""
+    ic = clean(interconnection_value).upper()
+    if ic == "2" or "TRAFFIC SIGNAL" in ic:
+        return True
+    pr = clean(preemption_value).upper()
+    if pr in {"1", "2"} or "SIMULTANEOUS" in pr or "ADVANCE" in pr:
+        return True
+    return pr in {"Y", "YES"}

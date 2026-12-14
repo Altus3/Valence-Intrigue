@@ -1,7 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  haversine, pointToSegment, tilesForRoute, matchCrossings, effectiveLevel, levelFor,
+  haversine, pointToSegment, tilesForRoute, matchCrossings, effectiveLevel, effectiveScore, levelFor,
+  alertsFor,
 } from "../src/geo.js";
 import { parseRouteFile } from "../src/routefile.js";
 
@@ -68,4 +69,26 @@ test("parseRouteFile reads GPX tracks and GeoJSON lines", () => {
     features: [{ type: "Feature", geometry: { type: "LineString", coordinates: [[-97.1, 37.1], [-97.2, 37.2]] } }],
   });
   assert.deepEqual(parseRouteFile(gj, "r.geojson"), [[37.1, -97.1], [37.2, -97.2]]);
+});
+
+test("tight-turn and stop-past-tracks scores raise the level for every trailer", () => {
+  const turn = { cl: 0, sk: 0, tu: 60 };
+  assert.equal(effectiveLevel(turn, "low"), "high");
+  assert.equal(effectiveLevel(turn, "standard"), "high");
+  const storage = { cl: 0, sk: 0, sg: 40 };
+  assert.equal(effectiveLevel(storage, "standard"), "medium");
+  assert.deepEqual(alertsFor(storage, "standard"), ["storage"]);
+});
+
+test("two medium-or-worse hazards add 10, matching the pipeline", () => {
+  assert.equal(effectiveScore({ cl: 0, sk: 0, tu: 30, sg: 30 }), 40);
+  assert.equal(effectiveScore({ cl: 0, sk: 30, tu: 0, sg: 0 }), 30);
+  assert.equal(effectiveScore({ cl: 80, sk: 0, tu: 0, sg: 0 }, "standard"), 40);
+});
+
+test("alertsFor lists each hazard type at medium or worse", () => {
+  const c = { cl: 50, sk: 10, tu: 35, sg: 0 };
+  assert.deepEqual(alertsFor(c, "low"), ["clearance", "turn"]);
+  assert.deepEqual(alertsFor(c, "standard"), ["clearance", "turn"]);
+  assert.deepEqual(alertsFor({ cl: 40 }, "standard"), []);
 });

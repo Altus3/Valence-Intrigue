@@ -119,14 +119,31 @@ export function levelFor(score) {
 // The trailer profile changes how much clearance evidence counts.
 // "low": lowboy, drop deck, car hauler, moving van. Full clearance weight.
 // "standard": a typical dry van or reefer. Clearance counts half.
+// Tight-turn (tu) and stop-after-tracks (sg) scores apply to every semi.
+// Kept in step with pipeline/railxing/scoring.py combine().
 export function effectiveScore(c, profile = "low") {
   const clearance = profile === "low" ? c.cl || 0 : (c.cl || 0) / 2;
-  const strike = c.sk || 0;
-  let s = Math.max(clearance, strike);
-  if (clearance >= 25 && strike >= 25) s = Math.min(100, s + 10);
+  const scores = [clearance, c.sk || 0, c.tu || 0, c.sg || 0];
+  let s = Math.max(...scores);
+  if (scores.filter((x) => x >= 25).length >= 2) s = Math.min(100, s + 10);
   return Math.round(s);
 }
 
 export function effectiveLevel(c, profile = "low") {
   return levelFor(effectiveScore(c, profile));
 }
+
+// Alert types a crossing raises, for labels and route counts. An alert
+// counts once its own score reaches medium (25).
+export const ALERTS = [
+  { key: "clearance", label: "Low clearance", score: (c, p) => (p === "low" ? c.cl || 0 : (c.cl || 0) / 2) },
+  { key: "strike", label: "Strike history", score: (c) => c.sk || 0 },
+  { key: "turn", label: "Tight turn", score: (c) => c.tu || 0 },
+  { key: "storage", label: "Stop past tracks", score: (c) => c.sg || 0 },
+];
+
+export function alertsFor(c, profile = "low") {
+  return ALERTS.filter((a) => a.score(c, profile) >= 25).map((a) => a.key);
+}
+
+export const ALERT_LABEL = Object.fromEntries(ALERTS.map((a) => [a.key, a.label]));

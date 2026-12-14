@@ -10,7 +10,10 @@ from railxing import codes  # noqa: E402
 from railxing.build import build, parse_year  # noqa: E402
 from railxing.columns import resolve  # noqa: E402
 from railxing.config import INVENTORY_COLUMNS  # noqa: E402
-from railxing.scoring import IncidentSummary, add_incident, score_crossing  # noqa: E402
+from railxing import osm  # noqa: E402
+from railxing.scoring import (  # noqa: E402
+    FT_PER_M, IncidentSummary, add_incident, combine, score_crossing, storage_score, turn_score,
+)
 
 SAMPLE = os.path.join(os.path.dirname(__file__), "..", "sample")
 
@@ -115,6 +118,175 @@ class Scoring(unittest.TestCase):
         self.assertEqual(r["score"], 100)
 
 
+class TurnAndStorageCodes(unittest.TestCase):
+    def test_positive_float(self):
+        self.assertEqual(codes.positive_float("60"), 60.0)
+        self.assertIsNone(codes.positive_float("0"))
+        self.assertIsNone(codes.positive_float(""))
+
+    def test_interconnection(self):
+        self.assertTrue(codes.is_interconnected_for_signals("2", ""))
+        self.assertTrue(codes.is_interconnected_for_signals("For Traffic Signals", ""))
+        self.assertFalse(codes.is_interconnected_for_signals("1", ""))
+        self.assertFalse(codes.is_interconnected_for_signals("3", ""))  # warning signs only
+        self.assertTrue(codes.is_interconnected_for_signals("", "2"))   # advance preemption
+        self.assertFalse(codes.is_interconnected_for_signals("", ""))
+
+
+class TightTurn(unittest.TestCase):
+    def test_no_intersection_no_score(self):
+        self.assertEqual(turn_score(BASE), (0, []))
+
+    def test_fra_distance_tiers(self):
+        self.assertEqual(turn_score({**BASE, "fra_ix_ft": 40})[0], 50)
+        self.assertEqual(turn_score({**BASE, "fra_ix_ft": 90})[0], 35)
+        # 101-150 ft counts only when measured along the road on OSM
+        self.assertEqual(turn_score({**BASE, "fra_ix_ft": 140})[0], 0)
+        self.assertEqual(turn_score({**BASE, "osm_ix_m": 140 / FT_PER_M})[0], 15)
+
+    def test_sharp_turn_and_gates_add(self):
+        s, reasons = turn_score({**BASE, "osm_ix_m": 20, "osm_turn_deg": 50, "gates": 2})
+        self.assertEqual(s, 35 + 20 + 10)
+        self.assertTrue(any("Sharp turn" in r for r in reasons))
+
+    def test_square_turn_is_not_sharp(self):
+        self.assertEqual(turn_score({**BASE, "osm_ix_m": 20, "osm_turn_deg": 90})[0], 35)
+
+    def test_passive_crossing_halved(self):
+        s, reasons = turn_score({**BASE, "fra_ix_ft": 40, "active": False})
+        self.assertEqual(s, 25)
+        self.assertTrue(any("only signs" in r for r in reasons))
+
+    def test_closest_source_wins(self):
+        s, reasons = turn_score({**BASE, "fra_ix_ft": 300, "osm_ix_m": 10})
+        self.assertEqual(s, 50)
+        self.assertIn("OpenStreetMap", reasons[0])
+
+
+class StopAfterTracks(unittest.TestCase):
+    def test_tiers(self):
+        self.assertEqual(storage_score({**BASE, "fra_storage_ft": 60})[0], 70)   # semi fouls
+        self.assertEqual(storage_score({**BASE, "fra_storage_ft": 90})[0], 40)   # one car ahead
+        self.assertEqual(storage_score({**BASE, "fra_storage_ft": 120})[0], 15)  # short queue
+        self.assertEqual(storage_score({**BASE, "fra_storage_ft": 200})[0], 0)
+
+    def test_osm_stop_sign(self):
+        s, reasons = storage_score({**BASE, "osm_storage_m": 15, "osm_stop_kind": "stop"})
+        self.assertEqual(s, 70)
+        self.assertTrue(reasons[0].startswith("Stop sign 49 ft past the tracks"))
+
+    def test_fra_signal_side_unknown_is_discounted(self):
+        s, reasons = storage_score({**BASE, "fra_ix_ft": 50, "nearby_signal": True})
+        self.assertEqual(s, 42)
+        self.assertIn("either side", reasons[0])
+        # no signal there: not a stop-after-tracks hazard
+        self.assertEqual(storage_score({**BASE, "fra_ix_ft": 50})[0], 0)
+
+    def test_preemption_credit_for_signals_only(self):
+        sig = storage_score({**BASE, "fra_storage_ft": 60, "preempted": True})
+        self.assertEqual(sig[0], 55)
+        stop = storage_score({**BASE, "osm_storage_m": 15, "osm_stop_kind": "stop", "preempted": True})
+        self.assertEqual(stop[0], 70)
+
+    def test_worst_evidence_wins(self):
+        s, _ = storage_score({**BASE, "fra_storage_ft": 200, "osm_storage_m": 20, "osm_stop_kind": "signal"})
+        self.assertEqual(s, 70)
+
+    def test_levels_and_combination(self):
+        r = score_crossing({**BASE, "fra_storage_ft": 60}, None)
+        self.assertEqual((r["storage"], r["level"]), (70, "high"))
+        self.assertEqual(combine(30, 0, 30, 0), 40)
+        self.assertEqual(combine(70, 0, 0, 0), 70)
+
+
+def _osm(nodes, ways):
+    """nodes: {id: (north_m, east_m, tags)} around a fixed point; ways: [(nodes, tags)]."""
+    import math
+
+    lat0, lon0 = 37.0, -97.0
+    els = []
+    for nid, (n, e, tags) in nodes.items():
+        els.append({"type": "node", "id": nid, "lat": lat0 + n / 111320.0,
+                    "lon": lon0 + e / (111320.0 * math.cos(math.radians(lat0))), "tags": tags})
+    for i, (ns, tags) in enumerate(ways):
+        els.append({"type": "way", "id": 1000 + i, "nodes": ns, "tags": tags})
+    return els
+
+
+XING = {"railway": "level_crossing"}
+
+
+class OsmGeometry(unittest.TestCase):
+    def test_stop_sign_and_sharp_turn(self):
+        els = _osm(
+            {1: (-100, 0, {}), 2: (0, 0, XING), 3: (20, 0, {"highway": "stop"}), 4: (120, 0, {}),
+             5: (-40, 60, {})},
+            [([1, 2, 3, 4], {"highway": "tertiary"}), ([3, 5], {"highway": "residential"})],
+        )
+        [row] = osm.analyze(els)
+        self.assertAlmostEqual(row["ix_m"], 20, delta=0.5)
+        self.assertAlmostEqual(row["storage_m"], 20 - osm.HALF_GAUGE_M, delta=0.5)
+        self.assertEqual(row["stop_kind"], "stop")
+        self.assertLess(row["angle"], 70)
+
+    def test_signal_setback_at_intersection(self):
+        els = _osm(
+            {1: (-100, 0, {}), 2: (0, 0, XING), 3: (40, 0, {"highway": "traffic_signals"}),
+             4: (140, 0, {}), 5: (40, 80, {}), 6: (40, -80, {})},
+            [([1, 2, 3, 4], {"highway": "primary"}), ([5, 3, 6], {"highway": "primary"})],
+        )
+        [row] = osm.analyze(els)
+        self.assertAlmostEqual(row["storage_m"], 40 - osm.HALF_GAUGE_M - osm.SIGNAL_SETBACK_M, delta=0.5)
+        self.assertAlmostEqual(row["angle"], 90, delta=2)
+        self.assertEqual(row["stop_kind"], "signal")
+
+    def test_stop_for_other_direction_ignored(self):
+        # The stop sign faces traffic heading back toward the tracks (backward).
+        els = _osm(
+            {1: (-100, 0, {}), 2: (0, 0, XING), 3: (20, 0, {"highway": "stop", "direction": "backward"}),
+             4: (120, 0, {})},
+            [([1, 2, 3, 4], {"highway": "tertiary"})],
+        )
+        [row] = osm.analyze(els)
+        self.assertIsNone(row["storage_m"])
+
+    def test_one_way_toward_crossing_ignored(self):
+        # One-way traffic flows from the stop sign toward the tracks.
+        els = _osm(
+            {1: (100, 0, {}), 3: (20, 0, {"highway": "stop"}), 2: (0, 0, XING), 4: (-100, 0, {})},
+            [([1, 3, 2, 4], {"highway": "tertiary", "oneway": "yes"})],
+        )
+        [row] = osm.analyze(els)
+        self.assertIsNone(row["storage_m"])
+
+    def test_multi_track_measured_from_far_track(self):
+        els = _osm(
+            {1: (-100, 0, {}), 2: (0, 0, XING), 3: (5, 0, XING), 4: (30, 0, {"highway": "stop"}),
+             5: (130, 0, {})},
+            [([1, 2, 3, 4, 5], {"highway": "tertiary"})],
+        )
+        rows = osm.analyze(els)
+        self.assertEqual(len(rows), 1)  # both tracks are one crossing
+        self.assertAlmostEqual(rows[0]["storage_m"], 25 - osm.HALF_GAUGE_M, delta=0.5)
+
+    def test_driveway_is_not_an_intersection(self):
+        els = _osm(
+            {1: (-100, 0, {}), 2: (0, 0, XING), 3: (15, 0, {}), 4: (120, 0, {}), 5: (15, 30, {})},
+            [([1, 2, 3, 4], {"highway": "tertiary"}),
+             ([3, 5], {"highway": "service", "service": "driveway"})],
+        )
+        [row] = osm.analyze(els)
+        self.assertIsNone(row["ix_m"])
+
+    def test_index_matches_by_ref_then_distance(self):
+        rows = [{"lat": 37.0, "lon": -97.0, "ref": "123456A"},
+                {"lat": 37.0003, "lon": -97.0, "ref": ""}]
+        idx = osm.Index(rows)
+        self.assertIs(idx.match("123456A", 38.0, -90.0, 50), rows[0])
+        self.assertIs(idx.match("999999Z", 37.00031, -97.0, 50), rows[1])
+        self.assertIsNone(idx.match("999999Z", 37.01, -97.0, 50))
+
+
 class BuildSample(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -123,10 +295,12 @@ class BuildSample(unittest.TestCase):
         subprocess.run([sys.executable, os.path.join(SAMPLE, "make_sample.py")], check=True,
                        capture_output=True)
         cls.out = tempfile.mkdtemp()
+        geometry = os.path.join(cls.out, "osm_geometry.csv")
+        osm.analyze_dir(os.path.join(SAMPLE, "osm_SYNTHETIC"), geometry, log=lambda *a: None)
         cls.meta = build(
             os.path.join(SAMPLE, "inventory_SYNTHETIC.csv"),
             os.path.join(SAMPLE, "incidents_SYNTHETIC.csv"),
-            cls.out, current_year=2026, log=lambda *a: None,
+            cls.out, current_year=2026, log=lambda *a: None, osm=geometry,
         )
         cls.all = {}
         for key in cls.meta["tiles"]:
@@ -152,6 +326,26 @@ class BuildSample(unittest.TestCase):
         self.assertIn("SYN0001A", ids)
         self.assertTrue(all(h["lv"] in ("high", "medium") for h in hz))
         self.assertEqual(ids[0], "SYN0001A")  # sorted by score
+
+    def test_turn_and_storage_alerts(self):
+        corner = self.all["SYN0008H"]
+        self.assertEqual(corner["lv"], "high")
+        self.assertEqual(corner["ix"], 40)
+        self.assertGreaterEqual(corner["tu"], 50)
+        presignal = self.all["SYN0009J"]
+        self.assertEqual((presignal["sg"], presignal["sd"]), (70, 60))
+        stop = self.all["SYN0011L"]  # from the synthetic OSM geometry
+        self.assertGreaterEqual(stop["sg"], 70)
+        self.assertEqual(stop["ia"], 50)
+        self.assertTrue(any(r.startswith("Stop sign") for r in stop["r"]))
+        double = self.all["SYN0012M"]
+        self.assertEqual(double["sg"], 40)
+        self.assertEqual(self.meta["osm_matched"], 2)
+        self.assertGreaterEqual(self.meta["alerts"]["storage"], 3)
+
+    def test_ordinary_crossings_have_no_new_alerts(self):
+        self.assertNotIn("tu", self.all["SYN0100A"])
+        self.assertNotIn("sg", self.all["SYN0100A"])
 
     def test_tiles(self):
         self.assertIn("37_-98", self.meta["tiles"])
