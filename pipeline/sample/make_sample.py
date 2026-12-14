@@ -8,6 +8,7 @@ FRA records. Build real data with `python -m railxing.fetch` instead.
 """
 
 import csv
+import json
 import os
 import random
 
@@ -19,7 +20,11 @@ INV_HEADER = [
     "CrossingClosed", "HumpCrossing", "LowGroundClearanceSigns", "RoadwayPaved",
     "CrossingSurface", "WarningDevice", "TotalDailyTrains", "MaxTimetableSpeed",
     "MainTracks", "AADT", "PercentTrucks",
+    # Turning and stopping near the crossing (GCIS field names)
+    "HwyNear", "HwynDist", "HwynrSig", "HwyTrafSignl", "Intrprmp", "PrempType",
+    "HwtrfPsig", "HwtrfPsigsdis", "Gates",
 ]
+TURN_STOP_COLS = INV_HEADER[-9:]
 INC_HEADER = [
     "GradeCrossingID", "Date", "Year4", "HighwayUser", "HighwayUserPosition",
     "TotalKilled", "TotalInjured",
@@ -40,10 +45,81 @@ HAZARDS = [
      [(2008, "Truck", "Stalled or stuck on crossing", 0, 0)]),
     ("SYN0005E", 37.6950, -97.2400, "Synthetic Old Hit Rd", "N", "0", "Y",
      [(1996, "Automobile", "Moving over crossing", 0, 1)]),
+    # Tight turn and stop-after-tracks hazards (fields in TURN_STOP below).
+    ("SYN0008H", 37.6400, -97.3600, "Synthetic Corner St", "N", "0", "Y", []),
+    ("SYN0009J", 37.6450, -97.3200, "Synthetic Signal Ave", "N", "0", "Y", []),
+    ("SYN0010K", 37.7300, -97.4200, "Synthetic Near Signal Rd", "N", "0", "Y", []),
+    ("SYN0011L", 37.6600, -97.4500, "Synthetic Stop Rd", "N", "0", "Y", []),
+    ("SYN0012M", 37.6700, -97.2600, "Synthetic Double Track Rd", "N", "0", "Y", []),
     # Closed and grade-separated crossings: must be dropped by the pipeline.
     ("SYN0006F", 37.7000, -97.3000, "Synthetic Closed Rd", "Y", "1", "Y", []),
     ("SYN0007G", 37.7100, -97.3100, "Synthetic Overpass", "Y", "1", "Y", []),
 ]
+
+
+# FRA turning/stopping fields for some hand-placed crossings, by TURN_STOP_COLS:
+# HwyNear, HwynDist, HwynrSig, HwyTrafSignl, Intrprmp, PrempType, HwtrfPsig,
+# HwtrfPsigsdis, Gates
+TURN_STOP = {
+    # Intersection 40 ft from a gated crossing: tight turn.
+    "SYN0008H": ["1", "40", "2", "2", "1", "", "2", "", "2"],
+    # Pre-signal storage of 60 ft past the tracks, signal not interconnected.
+    "SYN0009J": ["1", "120", "1", "1", "1", "", "2", "60", "2"],
+    # Signalized intersection 90 ft away, side of the tracks unknown.
+    "SYN0010K": ["1", "90", "1", "2", "1", "", "2", "", "2"],
+}
+
+
+def offset(lat, lon, north_m, east_m):
+    import math
+
+    return (lat + north_m / 111320.0,
+            lon + east_m / (111320.0 * math.cos(math.radians(lat))))
+
+
+def synthetic_osm():
+    """Overpass-shaped JSON for two hand-placed crossings, so the OSM step can
+    be tried offline. Node ids are negative so they can't be real OSM ids."""
+    import math
+
+    els = []
+    ids = iter(range(-1, -1000, -1))
+
+    def node(lat, lon, **tags):
+        n = {"type": "node", "id": next(ids), "lat": round(lat, 7), "lon": round(lon, 7)}
+        if tags:
+            n["tags"] = tags
+        els.append(n)
+        return n["id"]
+
+    def way(nodes, **tags):
+        els.append({"type": "way", "id": next(ids), "nodes": nodes, "tags": tags})
+
+    # SYN0011L: north-south road; a stop sign at an intersection 18 m north of
+    # the tracks, where the side road leaves at a sharp 50 degree angle.
+    lat, lon = 37.6600, -97.4500
+    s = node(*offset(lat, lon, -100, 0))
+    x = node(lat, lon, railway="level_crossing")
+    ix = node(*offset(lat, lon, 18, 0), highway="stop")
+    n = node(*offset(lat, lon, 120, 0))
+    way([s, x, ix, n], highway="tertiary", name="Synthetic Stop Rd")
+    a = math.radians(50)  # side road heads back south-east at 50 degrees
+    side = node(*offset(lat, lon, 18 - 80 * math.cos(a), 80 * math.sin(a)))
+    way([ix, side], highway="residential")
+
+    # SYN0012M: two tracks 5 m apart; a signalized square intersection 35 m
+    # past the far track.
+    lat, lon = 37.6700, -97.2600
+    s = node(*offset(lat, lon, 0, -100))
+    x1 = node(lat, lon, railway="level_crossing")
+    x2 = node(*offset(lat, lon, 0, 5), railway="level_crossing")
+    ix = node(*offset(lat, lon, 0, 40), highway="traffic_signals")
+    e = node(*offset(lat, lon, 0, 140))
+    way([s, x1, x2, ix, e], highway="secondary", name="Synthetic Double Track Rd")
+    nn = node(*offset(lat, lon, 80, 40))
+    sn = node(*offset(lat, lon, -80, 40))
+    way([nn, ix, sn], highway="secondary")
+    return {"version": 0.6, "generator": "railxing SYNTHETIC sample", "elements": els}
 
 
 def main():
@@ -54,7 +130,7 @@ def main():
         position = "3" if cid == "SYN0007G" else "1"
         inv_rows.append([cid, lat, lon, "KS", "SEDGWICK", "WICHITA", street, "", "SYNTHETIC RR",
                          position, "3", closed, hump, w105, paved, "8" if paved == "N" else "4",
-                         "7", "12", "40", "1", "2400", "15"])
+                         "7", "12", "40", "1", "2400", "15"] + TURN_STOP.get(cid, [""] * len(TURN_STOP_COLS)))
         for year, user, pos, k, i in incs:
             inc_rows.append([cid, f"{year}-06-15", year, user, pos, k, i])
     # Background of ordinary crossings along a few synthetic rail lines.
@@ -69,7 +145,7 @@ def main():
             inv_rows.append([cid, round(lat, 6), round(lon, 6), "KS", "SEDGWICK", "WICHITA",
                              f"Synthetic Rd {n}", "", "SYNTHETIC RR", "1", rng.choice(["3", "3", "4"]),
                              "N", "N", "0", "Y", "4", wd, rng.randint(1, 30), rng.choice([25, 40, 60]),
-                             1, rng.randint(100, 9000), rng.randint(2, 25)])
+                             1, rng.randint(100, 9000), rng.randint(2, 25), "2"] + [""] * (len(TURN_STOP_COLS) - 1))
             n += 1
             if rng.random() < 0.04:
                 inc_rows.append([cid, "2015-03-02", 2015, "Automobile", "Moving over crossing", 0, 0])
@@ -82,7 +158,12 @@ def main():
         w = csv.writer(f)
         w.writerow(INC_HEADER)
         w.writerows(inc_rows)
-    print(f"{len(inv_rows)} synthetic crossings, {len(inc_rows)} synthetic incidents")
+    osm_dir = os.path.join(HERE, "osm_SYNTHETIC")
+    os.makedirs(osm_dir, exist_ok=True)
+    with open(os.path.join(osm_dir, "37.50_-97.50.json"), "w") as f:
+        json.dump(synthetic_osm(), f, indent=1)
+    print(f"{len(inv_rows)} synthetic crossings, {len(inc_rows)} synthetic incidents, "
+          f"OSM geometry for 2 crossings")
 
 
 if __name__ == "__main__":
