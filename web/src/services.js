@@ -1,5 +1,7 @@
-// External services: crossing data, geocoding, routing.
+// External services: crossing and bridge data, geocoding, routing.
 // Every URL can be overridden at build time with a VITE_* variable.
+
+import { normalizeSteps } from "./turns.js";
 
 const env = import.meta.env || {};
 export const CONFIG = {
@@ -21,18 +23,22 @@ async function getJSON(url) {
   return res.json();
 }
 
-export class CrossingData {
-  constructor(base = CONFIG.dataUrl) {
+// A tiled point dataset: meta.json (with a tile list), an index of the
+// worst points drawn at all zooms, and tiles/LAT_LON.json loaded on demand.
+export class TiledData {
+  constructor(base, indexFile) {
     this.base = base.endsWith("/") ? base : base + "/";
+    this.indexFile = indexFile;
     this.tiles = new Map(); // key -> Promise<records>
     this.meta = null;
+    this.index = [];
     this.available = new Set();
   }
 
   async init() {
     this.meta = await getJSON(this.base + "meta.json");
     this.available = new Set(this.meta.tiles);
-    this.hazards = await getJSON(this.base + "hazards.json");
+    this.index = await getJSON(this.base + this.indexFile);
     return this.meta;
   }
 
@@ -71,16 +77,22 @@ export async function geocode(query) {
   return { lat: +hits[0].lat, lon: +hits[0].lon, label: hits[0].display_name };
 }
 
-// Returns up to 3 alternatives: [{ coords: [[lat,lon]...], distance, duration }]
+export const crossingData = () => new TiledData(CONFIG.dataUrl, "hazards.json");
+export const structureData = () =>
+  new TiledData((CONFIG.dataUrl.endsWith("/") ? CONFIG.dataUrl : CONFIG.dataUrl + "/") + "structures/", "index.json");
+
+// Returns up to 3 alternatives:
+// [{ coords: [[lat,lon]...], distance, duration, steps, junctions }]
 export async function route(from, to) {
   const url =
     `${CONFIG.osrmUrl}/route/v1/driving/${from.lon},${from.lat};${to.lon},${to.lat}` +
-    `?overview=full&geometries=geojson&alternatives=3`;
+    `?overview=full&geometries=geojson&alternatives=3&steps=true`;
   const data = await getJSON(url);
   if (data.code !== "Ok" || !data.routes?.length) throw new Error(data.message || "No route found");
   return data.routes.map((r) => ({
     coords: r.geometry.coordinates.map(([lon, lat]) => [lat, lon]),
     distance: r.distance,
     duration: r.duration,
+    ...normalizeSteps((r.legs || []).flatMap((leg) => leg.steps || [])),
   }));
 }

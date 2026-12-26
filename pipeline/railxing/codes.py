@@ -184,3 +184,31 @@ def is_unconsolidated_surface(value):
     if "8" in codes:
         return True
     return any(w in v for w in ("UNCONSOLIDATED", "GRAVEL", "DIRT"))
+
+
+def parse_distance_band(value):
+    """'Less than 75 feet' -> (0, 75); '75 to 200 ft' -> (75, 200). Else None."""
+    v = clean(value).upper()
+    nums = [float(n) for n in re.findall(r"\d+(?:\.\d+)?", v)]
+    if not nums:
+        return None
+    if ("LESS" in v or "<" in v or "UNDER" in v) and len(nums) == 1:
+        return (0.0, nums[0])
+    if len(nums) >= 2 and ("TO" in v or "-" in v):
+        return (nums[0], nums[1])
+    return None
+
+
+def is_affirmative_device(value):
+    """Interconnection/preemption fields: a 'not interconnected' or 'none'
+    answer is False; any named type (simultaneous, advance, for traffic
+    signals) or a yes is True."""
+    v = clean(value).upper()
+    if not v:
+        return False
+    if v.startswith("NOT") or v in {"NONE", "N", "NO", "0"}:
+        return False
+    b = parse_bool(v)
+    if b is not None:
+        return b
+    return True

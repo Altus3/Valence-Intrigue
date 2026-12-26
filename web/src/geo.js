@@ -66,10 +66,13 @@ export function cumulative(coords) {
   return out;
 }
 
-// Crossings within bufferM of the route, ordered by distance along it.
-// crossings: array of records with .la / .lo. Returns
+// Points (records with .id/.la/.lo) within a buffer of the route, ordered
+// by distance along it. bufferM is a number, or a function of the record
+// (capped at maxBufferM). Returns
 // [{ crossing, offset (m from route), along (m from start) }].
-export function matchCrossings(coords, crossings, bufferM = 30) {
+export function matchCrossings(coords, crossings, bufferM = 30, maxBufferM = 150) {
+  const bufferOf = typeof bufferM === "function" ? (c) => Math.min(maxBufferM, bufferM(c)) : () => bufferM;
+  const reach = typeof bufferM === "function" ? maxBufferM : bufferM;
   if (coords.length < 2 || !crossings.length) return [];
   const cell = 0.01; // ~1 km grid for the candidate lookup
   const grid = new Map();
@@ -81,7 +84,7 @@ export function matchCrossings(coords, crossings, bufferM = 30) {
   }
   const cum = cumulative(coords);
   const best = new Map(); // id -> match
-  const padLat = bufferM / 111000;
+  const padLat = reach / 111000;
   for (let i = 0; i < coords.length - 1; i++) {
     const a = coords[i], b = coords[i + 1];
     const padLon = padLat / Math.max(0.1, Math.cos(a[0] * RAD));
@@ -96,7 +99,7 @@ export function matchCrossings(coords, crossings, bufferM = 30) {
         if (!list) continue;
         for (const c of list) {
           const { d, t } = pointToSegment([c.la, c.lo], a, b);
-          if (d > bufferM) continue;
+          if (d > bufferOf(c)) continue;
           const prev = best.get(c.id);
           if (!prev || d < prev.offset) {
             best.set(c.id, { crossing: c, offset: d, along: cum[i] + t * segLen });
@@ -130,3 +133,51 @@ export function effectiveScore(c, profile = "low") {
 export function effectiveLevel(c, profile = "low") {
   return levelFor(effectiveScore(c, profile));
 }
+
+// Initial bearing from a to b, degrees clockwise from north.
+export function bearing(a, b) {
+  const f1 = a[0] * RAD, f2 = b[0] * RAD, dl = (b[1] - a[1]) * RAD;
+  const y = Math.sin(dl) * Math.cos(f2);
+  const x = Math.cos(f1) * Math.sin(f2) - Math.sin(f1) * Math.cos(f2) * Math.cos(dl);
+  return (Math.atan2(y, x) / RAD + 360) % 360;
+}
+
+// How far a heading change turns: 0 = straight on, 180 = U-turn.
+export function deflection(before, after) {
+  return Math.abs(((after - before + 540) % 360) - 180);
+}
+
+// Signed: positive = right turn, negative = left.
+export function signedDeflection(before, after) {
+  return ((after - before + 540) % 360) - 180;
+}
+
+// The point at distance d along the route (cum from cumulative()).
+export function pointAt(coords, cum, d) {
+  if (d <= 0) return coords[0];
+  const n = coords.length - 1;
+  if (d >= cum[n]) return coords[n];
+  let lo = 0, hi = n;
+  while (hi - lo > 1) {
+    const mid = (lo + hi) >> 1;
+    if (cum[mid] <= d) lo = mid; else hi = mid;
+  }
+  const seg = cum[hi] - cum[lo];
+  const f = seg ? (d - cum[lo]) / seg : 0;
+  const a = coords[lo], b = coords[hi];
+  return [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f];
+}
+
+// Distance along a (short) line to the point on it nearest p.
+export function alongLine(coords, p) {
+  let best = Infinity, along = 0, run = 0;
+  for (let i = 0; i < coords.length - 1; i++) {
+    const seg = haversine(coords[i], coords[i + 1]);
+    const { d, t } = pointToSegment(p, coords[i], coords[i + 1]);
+    if (d < best) { best = d; along = run + t * seg; }
+    run += seg;
+  }
+  return coords.length < 2 ? 0 : along;
+}
+
+export const FT_PER_M = 3.28084;

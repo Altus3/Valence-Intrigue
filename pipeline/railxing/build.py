@@ -23,6 +23,7 @@ from collections import Counter, defaultdict
 from . import codes
 from .columns import Row, resolve
 from .config import INCIDENT_COLUMNS, INVENTORY_COLUMNS
+from . import storage
 from .scoring import IncidentSummary, add_incident, score_crossing
 
 csv.field_size_limit(min(sys.maxsize, 2**31 - 1))
@@ -108,7 +109,25 @@ def inventory_record(r):
     sign_count = codes.parse_count(r["low_clearance_sign_count"]) or codes.parse_count(
         r["low_clearance_sign"]
     )
+    main = codes.parse_int(r["tracks"])
+    other = codes.parse_int(r["other_tracks"])
+    tracks = None if main is None and other is None else (main or 0) + (other or 0)
+    near_text = r["near_intersection"]
+    near_band = codes.parse_distance_band(near_text) or codes.parse_distance_band(r["near_intersection_ft"])
+    near_ft = codes.parse_float(r["near_intersection_ft"])
+    if near_ft is not None and near_ft <= 0:
+        near_ft = None
+    if near_ft is not None and near_band:
+        near_band = None  # the field held a range, not a measured distance
+    storage_ft = codes.parse_float(r["pre_signal_storage_ft"])
     return {
+        "near": codes.parse_bool(near_text) is True or bool(near_band) or near_ft is not None,
+        "near_ft": near_ft if near_ft is not None and near_ft <= 500 else None,
+        "near_band": near_band,
+        "storage_ft": storage_ft if storage_ft and storage_ft > 0 else None,
+        "pre_signal": codes.parse_bool(r["pre_signal"]) is True,
+        "interconnected": codes.is_affirmative_device(r["signal_interconnect"]),
+        "preempted": codes.is_affirmative_device(r["signal_preemption"]),
         "lat": coords[0],
         "lon": coords[1],
         "public": codes.is_public(r["crossing_type"]),
@@ -120,14 +139,14 @@ def inventory_record(r):
         "active": active,
         "trains": trains,
         "speed": codes.parse_int(r["max_speed"]),
-        "tracks": codes.parse_int(r["tracks"]),
+        "tracks": tracks,
         "aadt": codes.parse_int(r["aadt"]),
         "pct_trucks": codes.parse_int(r["pct_trucks"]),
         "angle": r["angle"].strip(),
     }
 
 
-def compact(cid, r, attrs, result, inc):
+def compact(cid, r, attrs, result, inc, store):
     """The record shipped to the browser. Short keys keep tiles small."""
     rec = {
         "id": cid,
@@ -164,6 +183,21 @@ def compact(cid, r, attrs, result, inc):
         rec["lg"] = attrs["low_clearance_signs"]
     if result["reasons"]:
         rec["r"] = result["reasons"]
+    # Raw storage inputs: the browser re-assesses them with the driver's rig length.
+    if attrs["near"]:
+        rec["nr"] = 1
+    if attrs["near_ft"] is not None:
+        rec["nd"] = round(attrs["near_ft"])
+    if attrs["near_band"]:
+        rec["nb"] = [round(x) for x in attrs["near_band"]]
+    if attrs["storage_ft"]:
+        rec["ps"] = round(attrs["storage_ft"])
+    if attrs["interconnected"]:
+        rec["ic"] = 1
+    if attrs["preempted"]:
+        rec["pe"] = 1
+    if store["level"] != "none":
+        rec["sg"] = storage.LEVEL_POINTS[store["level"]]
     if inc and inc.total:
         rec["in"] = {
             "n": inc.total,
@@ -188,13 +222,14 @@ def build(inventory, incidents, out, current_year=None, log=print):
     for required in ("crossing_id", "latitude", "longitude"):
         if not cols[required]:
             raise SystemExit(f"{inventory}: no {required} column found; see --print-columns")
-    missing = [k for k in ("hump", "low_clearance_sign", "position") if not cols[k]]
+    missing = [k for k in ("hump", "low_clearance_sign", "position", "near_intersection") if not cols[k]]
     if missing:
-        log(f"WARNING: inventory has no column for {missing}; clearance scoring will be weaker")
+        log(f"WARNING: inventory has no column for {missing}; scoring will be weaker")
 
     tiles = defaultdict(list)
     hazards = []
     levels = Counter()
+    storage_levels = Counter()
     skipped = Counter()
     seen = set()
     matched_incidents = 0
@@ -214,7 +249,14 @@ def build(inventory, incidents, out, current_year=None, log=print):
             if inc:
                 matched_incidents += inc.total
             result = score_crossing(attrs, inc)
-            rec = compact(cid, r, attrs, result, inc)
+            store = storage.assess(attrs)
+            if store["level"] != "none":
+                storage_levels[store["level"]] += 1
+                points = storage.LEVEL_POINTS[store["level"]]
+                if points > result["score"]:
+                    result["score"] = points
+                    result["level"] = store["level"]
+            rec = compact(cid, r, attrs, result, inc, store)
             levels[result["level"]] += 1
             tiles[tile_key(attrs["lat"], attrs["lon"])].append(rec)
             if result["level"] in ("high", "medium"):
@@ -240,6 +282,8 @@ def build(inventory, incidents, out, current_year=None, log=print):
         "tiles": sorted(tiles),
         "crossings": len(seen),
         "levels": dict(levels),
+        "storage_levels": dict(storage_levels),
+        "storage_vehicle_ft": storage.DEFAULT_VEHICLE_FT,
         "incidents": incident_rows,
         "incidents_matched": matched_incidents,
         "skipped": dict(skipped),

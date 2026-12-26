@@ -59,6 +59,27 @@ INVENTORY_COLUMNS = {
     "night_thru": ["NghtThru", "NightThru", "NighttimeThroughTrains"],
     "max_speed": ["MaxTimetableSpeed", "MaxTtSpd", "MaxSpeed"],
     "tracks": ["MainTracks", "MainTrk", "TotalTracks"],
+    "other_tracks": ["OtherTracks", "OthrTrk", "OtherTrk"],
+    # Clear storage distance indicators (Form 71 Part III/IV)
+    "near_intersection": [
+        "IntersectingRoadwayWithin500Feet", "IntersectingRoadway", "IntersectingRoadwayWithin500ft",
+        "HwyNear", "NearbyIntersection",
+    ],
+    "near_intersection_ft": [
+        "IntersectingRoadwayDistance", "IntersectingRoadwayDistanceFeet", "IntersectingRoadwayDist",
+        "ApproximateDistanceFeet", "HwyNearDistance",
+    ],
+    "signal_interconnect": [
+        "HighwayTrafficSignalInterconnection", "TrafficSignalInterconnection",
+        "SignalInterconnection", "Intrprmp", "HwyTrafficSignalInterconnection",
+    ],
+    "signal_preemption": [
+        "HighwayTrafficSignalPreemption", "TrafficSignalPreemption", "SignalPreemption", "Preempt",
+    ],
+    "pre_signal": ["HighwayTrafficPreSignals", "TrafficPreSignals", "PreSignals", "PreSignal"],
+    "pre_signal_storage_ft": [
+        "PreSignalStorageDistance", "HighwayTrafficPreSignalsStorageDistance", "StorageDistance",
+    ],
     "aadt": ["AADT", "Aadt", "AnnualAverageDailyTraffic"],
     "pct_trucks": ["PercentTrucks", "PctTruk", "EstimatedPercentTrucks"],
 }
@@ -74,4 +95,32 @@ INCIDENT_COLUMNS = {
     "user_position": ["HighwayUserPositionCode", "HighwayUserPosition", "Position", "VehPos"],
     "killed": ["TotalKilledForm57", "TotalKilled", "TotKld", "Killed"],
     "injured": ["TotalInjuredForm57", "TotalInjured", "TotInj", "Injured"],
+}
+
+
+# FHWA National Bridge Inventory, delimited ("one file") format. Item numbers
+# are in the names: MIN_VERT_CLR_010 is item 10, and so on. Clearances are
+# in metres (XX.XX); 99.99 means unlimited.
+NBI_URL = "https://www.fhwa.dot.gov/bridge/nbi/{year}hwybronefiledel.zip"
+
+NBI_COLUMNS = {
+    "state": ["STATE_CODE_001", "StateCode"],
+    "structure": ["STRUCTURE_NUMBER_008", "StructureNumber"],
+    # 1 = route carried on the structure; 2 or A-Z = route(s) under it
+    "record_type": ["RECORD_TYPE_005A", "RecordType"],
+    "route_prefix": ["ROUTE_PREFIX_005B", "RoutePrefix"],
+    "route_number": ["ROUTE_NUMBER_005D", "RouteNumber"],
+    "features": ["FEATURES_DESC_006A", "FeaturesIntersected"],
+    "carried": ["FACILITY_CARRIED_007", "FacilityCarried"],
+    "location": ["LOCATION_009", "Location"],
+    "min_clearance": ["MIN_VERT_CLR_010", "MinVertClr"],
+    "latitude": ["LAT_016", "Latitude"],
+    "longitude": ["LONG_017", "Longitude"],
+    "length_m": ["STRUCTURE_LEN_MT_049", "StructureLength"],
+    "over_clearance": ["VERT_CLR_OVER_MT_053", "VertClrOver"],
+    # H = highway beneath, R = railroad beneath, N = neither
+    "under_ref": ["VERT_CLR_UND_REF_054A", "VertClrUndRef"],
+    "under_clearance": ["VERT_CLR_UND_054B", "VertClrUnd"],
+    # K = closed to traffic
+    "status": ["OPEN_CLOSED_POSTED_041", "OpenClosedPosted"],
 }

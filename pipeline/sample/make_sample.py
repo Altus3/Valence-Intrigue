@@ -18,8 +18,41 @@ INV_HEADER = [
     "Street", "HighwayName", "RailroadName", "CrossingPosition", "CrossingType",
     "CrossingClosed", "HumpCrossing", "LowGroundClearanceSigns", "RoadwayPaved",
     "CrossingSurface", "WarningDevice", "TotalDailyTrains", "MaxTimetableSpeed",
-    "MainTracks", "AADT", "PercentTrucks",
+    "MainTracks", "AADT", "PercentTrucks", "OtherTracks", "IntersectingRoadwayWithin500Feet",
+    "IntersectingRoadwayDistance", "HighwayTrafficSignalInterconnection",
+    "HighwayTrafficSignalPreemption", "HighwayTrafficPreSignals", "PreSignalStorageDistance",
 ]
+NO_STORAGE = ["0", "N", "", "Not Interconnected", "", "N", ""]
+
+# Short clear storage: (id, lat, lon, street, tracks, near, distance, interconnect, preempt)
+STORAGE = [
+    ("SYN0008H", 37.6501, -97.4700, "Synthetic Short Rd", "2", "Y", "60", "Not Interconnected", ""),
+    ("SYN0009J", 37.6872, -97.3000, "Synthetic Band Rd", "1", "75 to 200 feet", "", "Not Interconnected", ""),
+    ("SYN0010K", 37.6872, -97.2700, "Synthetic Signal Rd", "1", "Y", "90", "For Traffic Signals", "Simultaneous"),
+]
+
+# Synthetic NBI structures: (number, lat, lon, carried, crosses, under_m, over_m, length_m)
+STRUCTURES = [
+    ("SYNB0001", 37.6501, -97.4400, "SYNTHETIC RR", "SYNTHETIC RD", "3.86", "99.99", "12"),
+    ("SYNB0002", 37.6872, -97.2500, "I 135", "SYNTHETIC HUMP RD", "4.17", "99.99", "40"),
+    ("SYNB0003", 37.6872, -97.2300, "SYNTHETIC TALL BR", "SYNTHETIC HUMP RD", "5.50", "99.99", "30"),
+    ("SYNB0004", 37.6501, -97.4200, "SYNTHETIC RD", "SYNTHETIC CREEK", "0", "4.00", "35"),
+]
+NBI_HEADER = [
+    "STATE_CODE_001", "STRUCTURE_NUMBER_008", "RECORD_TYPE_005A", "ROUTE_PREFIX_005B",
+    "ROUTE_NUMBER_005D", "FEATURES_DESC_006A", "FACILITY_CARRIED_007", "LOCATION_009",
+    "MIN_VERT_CLR_010", "LAT_016", "LONG_017", "OPEN_CLOSED_POSTED_041", "STRUCTURE_LEN_MT_049",
+    "VERT_CLR_OVER_MT_053", "VERT_CLR_UND_REF_054A", "VERT_CLR_UND_054B",
+]
+
+
+def dms(value, digits):
+    """Decimal degrees to NBI DDMMSSss / DDDMMSSss."""
+    v = abs(value)
+    d = int(v)
+    m = int((v - d) * 60)
+    s = round(((v - d) * 60 - m) * 60 * 100)
+    return f"{d:0{digits - 6}d}{m:02d}{s:04d}"
 INC_HEADER = [
     "GradeCrossingID", "Date", "Year4", "HighwayUser", "HighwayUserPosition",
     "TotalKilled", "TotalInjured",
@@ -54,7 +87,7 @@ def main():
         position = "3" if cid == "SYN0007G" else "1"
         inv_rows.append([cid, lat, lon, "KS", "SEDGWICK", "WICHITA", street, "", "SYNTHETIC RR",
                          position, "3", closed, hump, w105, paved, "8" if paved == "N" else "4",
-                         "7", "12", "40", "1", "2400", "15"])
+                         "7", "12", "40", "1", "2400", "15"] + NO_STORAGE)
         for year, user, pos, k, i in incs:
             inc_rows.append([cid, f"{year}-06-15", year, user, pos, k, i])
     # Background of ordinary crossings along a few synthetic rail lines.
@@ -69,10 +102,25 @@ def main():
             inv_rows.append([cid, round(lat, 6), round(lon, 6), "KS", "SEDGWICK", "WICHITA",
                              f"Synthetic Rd {n}", "", "SYNTHETIC RR", "1", rng.choice(["3", "3", "4"]),
                              "N", "N", "0", "Y", "4", wd, rng.randint(1, 30), rng.choice([25, 40, 60]),
-                             1, rng.randint(100, 9000), rng.randint(2, 25)])
+                             1, rng.randint(100, 9000), rng.randint(2, 25)] + NO_STORAGE)
             n += 1
             if rng.random() < 0.04:
                 inc_rows.append([cid, "2015-03-02", 2015, "Automobile", "Moving over crossing", 0, 0])
+
+    for cid, lat, lon, street, tracks, near, dist, inter, pre in STORAGE:
+        inv_rows.append([cid, lat, lon, "KS", "SEDGWICK", "WICHITA", street, "", "SYNTHETIC RR",
+                         "1", "3", "N", "N", "0", "Y", "4", "8", "20", "50", tracks, "6000", "12",
+                         "0", near, dist, inter, pre, "N", ""])
+
+    nbi_rows = []
+    for num, lat, lon, carried, crosses, under, over, length in STRUCTURES:
+        nbi_rows.append(["20", num, "1", "", "", crosses, carried, "SYNTHETIC LOCATION", over,
+                         dms(lat, 8), dms(lon, 9), "A", length, over,
+                         "H" if under != "0" else "N", under])
+    with open(os.path.join(HERE, "nbi_SYNTHETIC.txt"), "w", newline="") as f:
+        w = csv.writer(f, quotechar="'", quoting=csv.QUOTE_ALL)
+        w.writerow(NBI_HEADER)
+        w.writerows(nbi_rows)
 
     with open(os.path.join(HERE, "inventory_SYNTHETIC.csv"), "w", newline="") as f:
         w = csv.writer(f)
@@ -82,7 +130,8 @@ def main():
         w = csv.writer(f)
         w.writerow(INC_HEADER)
         w.writerows(inc_rows)
-    print(f"{len(inv_rows)} synthetic crossings, {len(inc_rows)} synthetic incidents")
+    print(f"{len(inv_rows)} synthetic crossings, {len(inc_rows)} synthetic incidents, "
+          f"{len(nbi_rows)} synthetic structures")
 
 
 if __name__ == "__main__":

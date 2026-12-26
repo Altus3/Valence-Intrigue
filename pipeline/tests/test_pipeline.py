@@ -160,3 +160,115 @@ class BuildSample(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+from railxing import storage  # noqa: E402
+from railxing import structures  # noqa: E402
+
+
+class Storage(unittest.TestCase):
+    def test_geometry(self):
+        self.assertAlmostEqual(storage.mtcd_ft(1), 12 + 4.71 / 2 + 6)
+        self.assertAlmostEqual(storage.far_side_offset_ft(2), (15 + 4.71) / 2 + 6)
+
+    def test_short_distance_is_high(self):
+        r = storage.assess({"tracks": 1, "near_ft": 60})
+        self.assertEqual(r["level"], "high")
+        self.assertIn("60 ft", r["reasons"][0])
+
+    def test_tight_and_clear(self):
+        # 120 ft - 8.4 - 20 = 91.6 ft of storage: under 75 + 25
+        self.assertEqual(storage.assess({"tracks": 1, "near_ft": 120})["level"], "medium")
+        self.assertEqual(storage.assess({"tracks": 1, "near_ft": 300})["level"], "none")
+
+    def test_vehicle_length_matters(self):
+        a = {"tracks": 1, "near_ft": 100}  # ~71.6 ft storage
+        self.assertEqual(storage.assess(a, 75)["level"], "high")
+        self.assertEqual(storage.assess(a, 40)["level"], "none")
+
+    def test_presignal_storage_used_directly(self):
+        self.assertEqual(storage.assess({"storage_ft": 50, "near_ft": 400})["level"], "high")
+
+    def test_band(self):
+        self.assertEqual(storage.assess({"near_band": (0, 75)})["level"], "high")
+        self.assertEqual(storage.assess({"near_band": (75, 200)})["level"], "medium")
+        self.assertEqual(storage.assess({"near_band": (200, 500)})["level"], "none")
+
+    def test_unknown_distance_is_low(self):
+        self.assertEqual(storage.assess({"near": True})["level"], "low")
+
+    def test_preemption_downgrades(self):
+        r = storage.assess({"tracks": 1, "near_ft": 60, "interconnected": True, "preempted": True})
+        self.assertEqual(r["level"], "medium")
+
+    def test_queue_clearance(self):
+        t1 = storage.queue_clearance_s(75, 1)
+        t3 = storage.queue_clearance_s(75, 3)
+        self.assertTrue(10 < t1 < 20, t1)
+        self.assertGreater(t3, t1)
+
+    def test_codes(self):
+        self.assertEqual(codes.parse_distance_band("Less than 75 feet"), (0, 75))
+        self.assertEqual(codes.parse_distance_band("75 to 200 ft"), (75, 200))
+        self.assertIsNone(codes.parse_distance_band("Yes"))
+        self.assertFalse(codes.is_affirmative_device("Not Interconnected"))
+        self.assertTrue(codes.is_affirmative_device("Simultaneous"))
+
+
+class Structures(unittest.TestCase):
+    def test_clearance(self):
+        self.assertAlmostEqual(structures.clearance_in("4.11"), 161.8, places=1)
+        self.assertAlmostEqual(structures.clearance_in("0411"), 161.8, places=1)
+        self.assertIsNone(structures.clearance_in("99.99"))
+        self.assertIsNone(structures.clearance_in("0"))
+        self.assertIsNone(structures.clearance_in("'9999'"))
+
+    def test_coords(self):
+        self.assertAlmostEqual(structures.nbi_coord("37390036", False), 37.6501, places=4)
+        self.assertAlmostEqual(structures.nbi_coord("097262400", True), -97.44, places=4)
+        self.assertAlmostEqual(structures.nbi_coord("97262400", True), -97.44, places=4)
+        self.assertAlmostEqual(structures.nbi_coord("-97.44", True), -97.44)
+
+    def test_route_ref(self):
+        self.assertEqual(structures.route_ref("1", "00035"), "I 35")
+        self.assertEqual(structures.route_ref("2", "'00081'"), "US 81")
+
+    def test_build_sample(self):
+        out = tempfile.mkdtemp()
+        meta = structures.build(os.path.join(SAMPLE, "nbi_SYNTHETIC.txt"), out, log=lambda *a: None)
+        self.assertEqual(meta["structures"], 3)  # the 5.5 m one is not a hazard
+        with open(os.path.join(out, "structures", "tiles", "37_-98.json")) as f:
+            recs = {r["id"]: r for r in json.load(f)}
+        self.assertAlmostEqual(recs["20-SYNB0001"]["u"], 152.0, places=0)
+        self.assertEqual(recs["20-SYNB0001"]["x"], "SYNTHETIC RD")
+        self.assertIn("o", recs["20-SYNB0004"])
+        self.assertNotIn("u", recs["20-SYNB0004"])
+
+    def test_route_under_records(self):
+        path = os.path.join(tempfile.mkdtemp(), "nbi.txt")
+        with open(path, "w") as f:
+            f.write("'STATE_CODE_001','STRUCTURE_NUMBER_008','RECORD_TYPE_005A','ROUTE_PREFIX_005B',"
+                    "'ROUTE_NUMBER_005D','FEATURES_DESC_006A','FACILITY_CARRIED_007','MIN_VERT_CLR_010',"
+                    "'LAT_016','LONG_017','VERT_CLR_UND_REF_054A','VERT_CLR_UND_054B'\n")
+            f.write("'20','X1','1','','','I-35, MAIN ST','ELM ST','99.99','37390036','097262400','H','4.50'\n")
+            f.write("'20','X1','2','1','00035','','','4.20','37390036','097262400','',''\n")
+        s = structures.read_structures(path, log=lambda *a: None)["20-X1"]
+        self.assertEqual(s["features"], "I-35, MAIN ST")  # comma inside quotes survives
+        self.assertEqual(structures.compact(s)["u"], structures.clearance_in("4.20"))
+        self.assertEqual(structures.compact(s)["ur"], ["I 35"])
+
+
+class BuildStorage(unittest.TestCase):
+    def test_sample_storage(self):
+        out = tempfile.mkdtemp()
+        meta = build(os.path.join(SAMPLE, "inventory_SYNTHETIC.csv"),
+                     os.path.join(SAMPLE, "incidents_SYNTHETIC.csv"), out, 2026, log=lambda *a: None)
+        with open(os.path.join(out, "tiles", "37_-98.json")) as f:
+            recs = {r["id"]: r for r in json.load(f)}
+        self.assertEqual(recs["SYN0008H"]["lv"], "high")
+        self.assertEqual(recs["SYN0008H"]["nd"], 60)
+        self.assertEqual(recs["SYN0008H"]["tk"], 2)
+        self.assertEqual(recs["SYN0009J"]["nb"], [75, 200])
+        self.assertEqual(recs["SYN0010K"]["lv"], "medium")
+        self.assertNotIn("sg", recs["SYN0001A"])
+        self.assertEqual(meta["storage_levels"], {"high": 1, "medium": 2})
