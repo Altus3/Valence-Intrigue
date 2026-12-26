@@ -1,16 +1,18 @@
 import L from "leaflet";
 import "leaflet/dist/leaflet.css";
 import "./style.css";
-import { METERS_PER_MILE, cumulative, effectiveScore, tileKey, tilesForRoute } from "./geo.js";
+import {
+  ALERT_LABEL, METERS_PER_MILE, alertsFor, cumulative, effectiveScore, tileKey, tilesForRoute,
+} from "./geo.js";
 import { KINDS, ROUTE_BUFFER_M, analyzeRoute, crossingLevel, hazardOrder, structureLevel } from "./hazards.js";
 import { parseRouteFile } from "./routefile.js";
 import { CONFIG, crossingData, geocode, route, structureData } from "./services.js";
-import { assessInventory, queueClearanceS, MIN_WARNING_S } from "./storage.js";
+import { DEFAULT_VEHICLE_FT, assessStorage } from "./storage.js";
 import { assessStructure, describe, feetInches } from "./structures.js";
 
 const ALL_POINTS_ZOOM = 11;
 const LEVEL_LABEL = { high: "High", medium: "Medium", low: "Low", none: "No flags" };
-const KIND_LABEL = { crossing: "Rail crossing", structure: "Low clearance", turn: "Tight turn" };
+const KIND_LABEL = { crossing: "Rail crossing", structure: "Low bridge", turn: "Tight turn" };
 const SETTINGS_KEY = "railxing.settings";
 
 const $ = (id) => document.getElementById(id);
@@ -20,7 +22,7 @@ const esc = (s) =>
 const state = {
   profile: "low",
   heightIn: 13 * 12 + 6,
-  vehicleFt: 75,
+  vehicleFt: DEFAULT_VEHICLE_FT,
   show: { crossing: true, structure: true, turn: true },
   routes: [],      // [{ coords, distance, duration, steps, junctions, analysis }]
   selected: 0,
@@ -45,7 +47,7 @@ function readSettings() {
   const ft = parseFloat($("height-ft").value) || 0;
   const inch = parseFloat($("height-in").value) || 0;
   state.heightIn = Math.max(60, ft * 12 + inch);
-  state.vehicleFt = Math.max(20, parseFloat($("length-ft").value) || 75);
+  state.vehicleFt = Math.max(20, parseFloat($("length-ft").value) || DEFAULT_VEHICLE_FT);
   localStorage.setItem(SETTINGS_KEY, JSON.stringify({
     profile: state.profile, heightIn: state.heightIn, vehicleFt: state.vehicleFt,
   }));
@@ -107,13 +109,9 @@ function placeOf(c) {
 
 function crossingPopup(c, item = null) {
   const lv = item ? item.level : crossingLevel(c, opts());
-  const storage = item ? item.storage : assessInventory(c, state.vehicleFt);
+  const storage = item ? item.storage : assessStorage(c, state.vehicleFt);
   const reasons = item ? item.reasons : [...(c.r || []), ...storage.reasons];
-  if (!item && storage.level !== "none") {
-    const t = queueClearanceS(state.vehicleFt, c.tk);
-    reasons.push(`A ${state.vehicleFt} ft rig stopped on the tracks needs about ${Math.round(t)} s to clear them` +
-      (t > MIN_WARNING_S ? `, longer than the ${MIN_WARNING_S} s minimum warning time` : ""));
-  }
+  const alerts = alertsFor({ ...c, sg: storage.points }, state.profile);
   const facts = [
     c.rr && `Railroad: ${esc(c.rr)}`,
     c.wd && `Warning: ${esc(c.wd)}${c.ac === 0 ? " (passive)" : ""}`,
@@ -121,6 +119,9 @@ function crossingPopup(c, item = null) {
     c.sp != null && `Max train speed: ${esc(c.sp)} mph`,
     c.tk != null && `Tracks: ${esc(c.tk)}`,
     c.pt != null && `Trucks: ${esc(c.pt)}% of traffic`,
+    c.ix != null && `Nearest intersection: ${c.ix ? `${esc(c.ix)} ft` : "at the crossing"}` +
+      (c.ia != null ? `, ${esc(c.ia)}° turn` : ""),
+    c.sd != null && `Room past the tracks before a stop: ${esc(c.sd)} ft`,
     c.pv && "Private crossing",
   ].filter(Boolean);
   const place = placeOf(c);
@@ -129,8 +130,9 @@ function crossingPopup(c, item = null) {
       <div class="pop-head"><span class="badge ${lv}">${LEVEL_LABEL[lv]}</span>
         <b>Rail crossing ${esc(c.id)}</b></div>
       ${place ? `<div>${place}</div>` : ""}
-      <div class="scores">Hang-up risk ${c.cl || 0}/100 · Strike history ${c.sk || 0}/100 ·
-        Storage ${storage.level === "none" ? "OK" : LEVEL_LABEL[storage.level].toLowerCase()}</div>
+      ${alerts.length ? `<div class="alerts">${alerts.map((k) => `<span class="alert ${k}">${ALERT_LABEL[k]}</span>`).join("")}</div>` : ""}
+      <div class="scores">Hang-up risk ${c.cl || 0}/100 · Strike history ${c.sk || 0}/100${
+        c.tu ? ` · Turn at crossing ${c.tu}/100` : ""}${storage.points ? ` · Stop past tracks ${storage.points}/100` : ""}</div>
       ${reasons.length ? `<ul>${reasons.map((r) => `<li>${esc(r)}</li>`).join("")}</ul>`
         : `<p class="muted">No hazard flags in FRA records.</p>`}
       ${facts.length ? `<div class="facts">${facts.join("<br>")}</div>` : ""}
@@ -265,7 +267,7 @@ function kindSummary(a) {
   const k = a.byKind;
   return [
     k.crossing && plural(k.crossing, "crossing"),
-    k.storage && `${k.storage} short storage`,
+    k.storage && `${k.storage} stop past tracks`,
     k.structure && plural(k.structure, "low structure"),
     k.turn && plural(k.turn, "tight turn"),
   ].filter(Boolean).join(" · ") || "No flagged hazards";
@@ -428,9 +430,10 @@ document.querySelectorAll('input[name="profile"], #height-ft, #height-in, #lengt
       `${meta.crossings.toLocaleString()} open at-grade crossings · ` +
       `<span class="badge high">${(lv.high || 0).toLocaleString()} high</span> ` +
       `<span class="badge medium">${(lv.medium || 0).toLocaleString()} medium</span>`);
-    const st = meta.storage_levels || {};
-    if (st.high || st.medium)
-      status.push(`${((st.high || 0) + (st.medium || 0)).toLocaleString()} with short clear storage for a ${meta.storage_vehicle_ft} ft rig`);
+    const al = meta.alerts || {};
+    if (al.turn || al.storage)
+      status.push(`${(al.storage || 0).toLocaleString()} with a stop past the tracks · ` +
+        `${(al.turn || 0).toLocaleString()} with a turn at the crossing`);
   } else {
     status.push(`<b class="warn">No crossing data found.</b> Build it with the pipeline (see README). ` +
       `<span class="muted">${esc(cRes.reason.message)}</span>`);

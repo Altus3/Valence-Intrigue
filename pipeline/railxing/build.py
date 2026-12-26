@@ -4,6 +4,9 @@ crossing, and write the static data files the web app reads.
     python -m railxing.build --inventory raw/inventory.csv \
         --incidents raw/incidents.csv --out ../web/public/data
 
+With --osm raw/osm_geometry.csv (from `python -m railxing.osm`), OpenStreetMap
+road geometry adds the tight-turn and stop-after-tracks measurements.
+
 Output:
     meta.json        counts, source files, tile list, column mapping used
     hazards.json     every crossing rated medium or high (shown at all zooms)
@@ -23,8 +26,9 @@ from collections import Counter, defaultdict
 from . import codes
 from .columns import Row, resolve
 from .config import INCIDENT_COLUMNS, INVENTORY_COLUMNS
-from . import storage
-from .scoring import IncidentSummary, add_incident, score_crossing
+from .config import OSM_MATCH_M
+from .osm import Index, read_rows
+from .scoring import FT_PER_M, IncidentSummary, add_incident, score_crossing
 
 csv.field_size_limit(min(sys.maxsize, 2**31 - 1))
 
@@ -109,25 +113,22 @@ def inventory_record(r):
     sign_count = codes.parse_count(r["low_clearance_sign_count"]) or codes.parse_count(
         r["low_clearance_sign"]
     )
+    gates = codes.parse_count(r["gates"])
+    hardware = gates + codes.parse_count(r["mast_lights"]) + codes.parse_count(r["cantilevers"]) + \
+        codes.parse_count(r["cantilevers_off_lane"])
+    if active is None and hardware:
+        active = True
+    # Main plus other tracks: the clear storage and track clearance distances
+    # in the web app depend on how wide the whole crossing is.
     main = codes.parse_int(r["tracks"])
     other = codes.parse_int(r["other_tracks"])
     tracks = None if main is None and other is None else (main or 0) + (other or 0)
-    near_text = r["near_intersection"]
-    near_band = codes.parse_distance_band(near_text) or codes.parse_distance_band(r["near_intersection_ft"])
-    near_ft = codes.parse_float(r["near_intersection_ft"])
-    if near_ft is not None and near_ft <= 0:
-        near_ft = None
-    if near_ft is not None and near_band:
-        near_band = None  # the field held a range, not a measured distance
-    storage_ft = codes.parse_float(r["pre_signal_storage_ft"])
+    # Form 71 IV.6: intersecting roadway within 500 ft, approximate distance.
+    near = codes.parse_bool(r["intersection_near"])
+    fra_ix_ft = codes.positive_float(r["intersection_distance"]) if near is not False else None
+    if fra_ix_ft is not None and fra_ix_ft > 500:
+        fra_ix_ft = None
     return {
-        "near": codes.parse_bool(near_text) is True or bool(near_band) or near_ft is not None,
-        "near_ft": near_ft if near_ft is not None and near_ft <= 500 else None,
-        "near_band": near_band,
-        "storage_ft": storage_ft if storage_ft and storage_ft > 0 else None,
-        "pre_signal": codes.parse_bool(r["pre_signal"]) is True,
-        "interconnected": codes.is_affirmative_device(r["signal_interconnect"]),
-        "preempted": codes.is_affirmative_device(r["signal_preemption"]),
         "lat": coords[0],
         "lon": coords[1],
         "public": codes.is_public(r["crossing_type"]),
@@ -143,10 +144,34 @@ def inventory_record(r):
         "aadt": codes.parse_int(r["aadt"]),
         "pct_trucks": codes.parse_int(r["pct_trucks"]),
         "angle": r["angle"].strip(),
+        "gates": gates,
+        "fra_ix_ft": fra_ix_ft,
+        "nearby_signal": codes.parse_bool(r["intersection_signals"]) is True
+        or codes.parse_bool(r["traffic_signals_control"]) is True,
+        "preempted": codes.is_interconnected_for_signals(r["interconnection"], r["preemption"]),
+        "pre_signals": codes.parse_bool(r["pre_signals"]) is True,
+        "fra_storage_ft": codes.positive_float(r["storage_distance"]),
+        # Filled in from OpenStreetMap by add_osm() when --osm is given.
+        "osm_ix_m": None,
+        "osm_turn_deg": None,
+        "osm_storage_m": None,
+        "osm_stop_kind": "",
     }
 
 
-def compact(cid, r, attrs, result, inc, store):
+def add_osm(attrs, cid, index, radius_m):
+    """Copy OSM geometry for the matching crossing into attrs. True if matched."""
+    m = index.match(cid, attrs["lat"], attrs["lon"], radius_m)
+    if not m:
+        return False
+    attrs["osm_ix_m"] = m["ix_m"]
+    attrs["osm_turn_deg"] = m["angle"]
+    attrs["osm_storage_m"] = m["storage_m"]
+    attrs["osm_stop_kind"] = m["stop_kind"]
+    return True
+
+
+def compact(cid, r, attrs, result, inc):
     """The record shipped to the browser. Short keys keep tiles small."""
     rec = {
         "id": cid,
@@ -157,6 +182,22 @@ def compact(cid, r, attrs, result, inc, store):
         "cl": result["clearance"],
         "sk": result["strike"],
     }
+    if result["turn"]:
+        rec["tu"] = result["turn"]
+    if result["storage"]:
+        rec["sg"] = result["storage"]
+    ix = [d for d in (attrs["fra_ix_ft"],
+                      None if attrs["osm_ix_m"] is None else attrs["osm_ix_m"] * FT_PER_M)
+          if d is not None]
+    if ix:
+        rec["ix"] = round(min(ix))           # nearest intersection, ft
+    if attrs["osm_turn_deg"] is not None:
+        rec["ia"] = round(attrs["osm_turn_deg"])  # sharpest turn there, degrees
+    storage = [d for d in (attrs["fra_storage_ft"],
+                           None if attrs["osm_storage_m"] is None else attrs["osm_storage_m"] * FT_PER_M)
+               if d is not None]
+    if storage:
+        rec["sd"] = round(min(storage))      # clear storage past the tracks, ft
     optional = {
         "st": r["street"].strip(),
         "hw": r["highway"].strip(),
@@ -183,21 +224,6 @@ def compact(cid, r, attrs, result, inc, store):
         rec["lg"] = attrs["low_clearance_signs"]
     if result["reasons"]:
         rec["r"] = result["reasons"]
-    # Raw storage inputs: the browser re-assesses them with the driver's rig length.
-    if attrs["near"]:
-        rec["nr"] = 1
-    if attrs["near_ft"] is not None:
-        rec["nd"] = round(attrs["near_ft"])
-    if attrs["near_band"]:
-        rec["nb"] = [round(x) for x in attrs["near_band"]]
-    if attrs["storage_ft"]:
-        rec["ps"] = round(attrs["storage_ft"])
-    if attrs["interconnected"]:
-        rec["ic"] = 1
-    if attrs["preempted"]:
-        rec["pe"] = 1
-    if store["level"] != "none":
-        rec["sg"] = storage.LEVEL_POINTS[store["level"]]
     if inc and inc.total:
         rec["in"] = {
             "n": inc.total,
@@ -211,8 +237,13 @@ def compact(cid, r, attrs, result, inc, store):
     return rec
 
 
-def build(inventory, incidents, out, current_year=None, log=print):
+def build(inventory, incidents, out, current_year=None, log=print, osm=None):
     current_year = current_year or dt.date.today().year
+    osm_index = None
+    if osm:
+        osm_rows = read_rows(osm)
+        osm_index = Index(osm_rows)
+        log(f"{len(osm_rows)} OSM crossings with road geometry from {osm}")
     summaries, incident_rows, incident_cols = read_incidents(incidents, current_year, log)
     log(f"{incident_rows} incidents at {len(summaries)} crossings")
 
@@ -222,17 +253,22 @@ def build(inventory, incidents, out, current_year=None, log=print):
     for required in ("crossing_id", "latitude", "longitude"):
         if not cols[required]:
             raise SystemExit(f"{inventory}: no {required} column found; see --print-columns")
-    missing = [k for k in ("hump", "low_clearance_sign", "position", "near_intersection") if not cols[k]]
+    missing = [k for k in ("hump", "low_clearance_sign", "position") if not cols[k]]
     if missing:
-        log(f"WARNING: inventory has no column for {missing}; scoring will be weaker")
+        log(f"WARNING: inventory has no column for {missing}; clearance scoring will be weaker")
+    missing = [k for k in ("intersection_distance", "intersection_signals", "storage_distance") if not cols[k]]
+    if missing:
+        log(f"WARNING: inventory has no column for {missing}; tight-turn and stop-after-tracks "
+            "alerts will rely on OpenStreetMap only" + ("" if osm else " (and --osm was not given)"))
 
     tiles = defaultdict(list)
     hazards = []
     levels = Counter()
-    storage_levels = Counter()
     skipped = Counter()
     seen = set()
     matched_incidents = 0
+    alerts = Counter()
+    osm_matched = 0
     with f:
         for raw in reader:
             r = Row(raw, cols)
@@ -248,15 +284,13 @@ def build(inventory, incidents, out, current_year=None, log=print):
             inc = summaries.get(cid)
             if inc:
                 matched_incidents += inc.total
+            if osm_index and add_osm(attrs, cid, osm_index, OSM_MATCH_M):
+                osm_matched += 1
             result = score_crossing(attrs, inc)
-            store = storage.assess(attrs)
-            if store["level"] != "none":
-                storage_levels[store["level"]] += 1
-                points = storage.LEVEL_POINTS[store["level"]]
-                if points > result["score"]:
-                    result["score"] = points
-                    result["level"] = store["level"]
-            rec = compact(cid, r, attrs, result, inc, store)
+            for name in ("turn", "storage"):
+                if result[name] >= 25:
+                    alerts[name] += 1
+            rec = compact(cid, r, attrs, result, inc)
             levels[result["level"]] += 1
             tiles[tile_key(attrs["lat"], attrs["lon"])].append(rec)
             if result["level"] in ("high", "medium"):
@@ -276,16 +310,18 @@ def build(inventory, incidents, out, current_year=None, log=print):
         "sources": {
             "inventory": os.path.basename(inventory),
             "incidents": os.path.basename(incidents),
+            "osm": os.path.basename(osm) if osm else None,
         },
         "sample": "SYNTHETIC" in os.path.basename(inventory).upper(),
         "tile_deg": TILE_DEG,
         "tiles": sorted(tiles),
         "crossings": len(seen),
         "levels": dict(levels),
-        "storage_levels": dict(storage_levels),
-        "storage_vehicle_ft": storage.DEFAULT_VEHICLE_FT,
         "incidents": incident_rows,
         "incidents_matched": matched_incidents,
+        "osm_matched": osm_matched,
+        # crossings whose tight-turn / stop-after-tracks score is medium or worse
+        "alerts": {"turn": alerts["turn"], "storage": alerts["storage"]},
         "skipped": dict(skipped),
         "columns": {"inventory": cols, "incidents": incident_cols},
     }
@@ -293,7 +329,9 @@ def build(inventory, incidents, out, current_year=None, log=print):
         json.dump(meta, fh, indent=1)
     log(
         f"{len(seen)} crossings in {len(tiles)} tiles; levels {dict(levels)}; "
-        f"{matched_incidents}/{incident_rows} incidents matched to an open crossing"
+        f"{matched_incidents}/{incident_rows} incidents matched to an open crossing; "
+        f"{alerts['turn']} tight-turn and {alerts['storage']} stop-after-tracks alerts"
+        + (f"; {osm_matched} crossings matched to OSM geometry" if osm else "")
     )
     return meta
 
@@ -317,6 +355,7 @@ def main(argv=None):
     p.add_argument("--inventory", help="Crossing inventory CSV")
     p.add_argument("--incidents", help="Form 57 incident CSV")
     p.add_argument("--out", default=os.path.join("..", "web", "public", "data"))
+    p.add_argument("--osm", help="Road geometry CSV from `python -m railxing.osm analyze` (optional)")
     p.add_argument("--year", type=int, help="Treat this as the current year (for recency)")
     p.add_argument("--print-columns", metavar="CSV", help="Show a file's columns and how they map")
     a = p.parse_args(argv)
@@ -329,7 +368,7 @@ def main(argv=None):
     def log(*parts):
         print(*parts, file=sys.stderr)
 
-    build(a.inventory, a.incidents, a.out, a.year, log)
+    build(a.inventory, a.incidents, a.out, a.year, log, osm=a.osm)
 
 
 if __name__ == "__main__":

@@ -9,7 +9,17 @@ Two scores, each 0..100, each with the plain-language reasons behind it:
 * strike: how often vehicles have been hit at the crossing, weighted toward
   recent years and toward incidents that killed or injured people.
 
-The risk level is driven by the higher of the two. Train volume, train speed
+* turn: how likely a trailer is to strike the crossing's gates, lights or
+  signal masts while the truck turns at an intersection right next to the
+  tracks (trailer off-tracking). Built from the FRA "intersecting roadway
+  within 500 feet" distance and OpenStreetMap turn geometry.
+* storage: how likely a semi that has just crossed is made to stop with its
+  trailer still on the tracks, because a traffic signal or stop sign sits
+  closer to the far rail than a semi is long. Built from the FRA pre-signal
+  storage distance, the FRA nearby-signal distance, and OpenStreetMap signal
+  and stop sign positions.
+
+The risk level is driven by the highest score. Train volume, train speed
 and the type of warning device do not change the score: they are reported
 alongside it as "consequence" context, because they say how bad a hang-up
 would be, not how likely.
@@ -32,7 +42,33 @@ WEIGHTS = {
     "strike_truck_bonus": 5,        # extra per incident involving a truck or bus
     "strike_fatal": 10,             # per fatal incident
     "strike_injury": 4,             # per injury incident
+    # Stop after the tracks. Storage is the clear distance from the far rail
+    # to where the truck must stop.
+    "storage_fouls": 70,            # shorter than a semi plus the track envelope
+    "storage_queue": 40,            # a semi fits only with nothing stopped ahead of it
+    "storage_tight": 15,            # a semi fits behind about two cars
+    "storage_side_unknown": 0.6,    # FRA signal distance: not known to be past the tracks
+    "storage_preempt_credit": 15,   # signal interconnected/preempted, or pre-signals
+    # Tight turn next to the crossing.
+    "turn_very_close": 50,          # intersection within TURN_VERY_CLOSE_FT
+    "turn_close": 35,               # within TURN_CLOSE_FT
+    "turn_near": 15,                # within TURN_NEAR_FT (measured on OSM)
+    "turn_sharp": 20,               # turn sharper than SHARP_TURN_DEG
+    "turn_gates": 10,               # gate arms present (the most often struck)
+    "turn_passive": 0.5,            # no lights or gates: only signs to strike
+    "multi_bonus": 10,              # two or more scores of 25+
 }
+
+# Typical tractor with 53 ft trailer (WB-67 design vehicle is about 74 ft),
+# plus the 6 ft dynamic envelope past the far rail that must stay clear.
+SEMI_LENGTH_FT = 74
+DYNAMIC_ENVELOPE_FT = 6
+QUEUED_CAR_FT = 25                  # one car plus the gap behind it
+TURN_VERY_CLOSE_FT = 50
+TURN_CLOSE_FT = 100
+TURN_NEAR_FT = 150
+SHARP_TURN_DEG = 70                 # interior angle; 90 is a square corner
+FT_PER_M = 3.28084
 
 LEVELS = [(50, "high"), (25, "medium"), (1, "low")]
 
@@ -143,6 +179,10 @@ def score_crossing(attrs, incidents):
 
     clearance = min(100, clearance)
 
+    turn, turn_reasons = turn_score(attrs)
+    storage, storage_reasons = storage_score(attrs)
+    reasons += turn_reasons + storage_reasons
+
     strike = 0
     if incidents and incidents.total:
         strike = min(100, round(incidents.weighted))
@@ -155,15 +195,119 @@ def score_crossing(attrs, incidents):
         if incidents.killed or incidents.injured:
             reasons.append(f"{incidents.killed} killed, {incidents.injured} injured")
 
-    score = max(clearance, strike)
-    # Both kinds of evidence together are worse than either alone.
-    if clearance >= 25 and strike >= 25:
-        score = min(100, score + 10)
+    score = combine(clearance, strike, turn, storage)
 
     return {
         "clearance": clearance,
         "strike": strike,
+        "turn": turn,
+        "storage": storage,
         "score": score,
         "level": level_for(score),
         "reasons": reasons,
     }
+
+
+def combine(*scores):
+    """Overall score: the highest, plus a bonus when two or more kinds of
+    hazard are at least medium (kept in step with web/src/geo.js)."""
+    score = max(scores)
+    if sum(1 for x in scores if x >= 25) >= 2:
+        score = min(100, score + WEIGHTS["multi_bonus"])
+    return score
+
+
+def _ft(meters):
+    return None if meters is None else meters * FT_PER_M
+
+
+def turn_score(attrs):
+    """Tight turn next to the crossing. Returns (score, reasons)."""
+    candidates = []
+    if attrs.get("osm_ix_m") is not None:
+        candidates.append((_ft(attrs["osm_ix_m"]), "OpenStreetMap"))
+    if attrs.get("fra_ix_ft") is not None:
+        candidates.append((attrs["fra_ix_ft"], "FRA inventory"))
+    if not candidates:
+        return 0, []
+    dist, source = min(candidates)
+    angle = attrs.get("osm_turn_deg")
+
+    if dist <= TURN_VERY_CLOSE_FT:
+        score = WEIGHTS["turn_very_close"]
+    elif dist <= TURN_CLOSE_FT:
+        score = WEIGHTS["turn_close"]
+    elif dist <= TURN_NEAR_FT and source == "OpenStreetMap":
+        score = WEIGHTS["turn_near"]
+    else:
+        return 0, []
+
+    where = "at the crossing" if dist < 1 else f"{round(dist)} ft from the crossing ({source})"
+    verb = "may" if score < WEIGHTS["turn_close"] else "can"
+    reasons = [f"Intersection {where}: a turning trailer {verb} swing into the crossing's gates and signals"]
+    if angle is not None and angle <= SHARP_TURN_DEG:
+        score += WEIGHTS["turn_sharp"]
+        reasons.append(f"Sharp turn there ({round(angle)} degrees between roads)")
+    if attrs.get("gates"):
+        score += WEIGHTS["turn_gates"]
+    if attrs.get("active") is False:
+        score = round(score * WEIGHTS["turn_passive"])
+        reasons.append("No lights or gates at the crossing, only signs to strike")
+    return min(100, score), reasons
+
+
+def _storage_points(ft):
+    foul = SEMI_LENGTH_FT + DYNAMIC_ENVELOPE_FT
+    if ft < foul:
+        return WEIGHTS["storage_fouls"]
+    if ft < foul + QUEUED_CAR_FT:
+        return WEIGHTS["storage_queue"]
+    if ft < foul + 2 * QUEUED_CAR_FT:
+        return WEIGHTS["storage_tight"]
+    return 0
+
+
+def storage_score(attrs):
+    """Traffic signal or stop sign just past the tracks. Returns (score, reasons)."""
+    foul = SEMI_LENGTH_FT + DYNAMIC_ENVELOPE_FT
+    best = (0, None)
+    # FRA pre-signal storage distance: measured from the crossing to the
+    # downstream intersection's stop line.
+    if attrs.get("fra_storage_ft"):
+        ft = attrs["fra_storage_ft"]
+        pts = _storage_points(ft)
+        best = max(best, (pts, ("signal", ft, "FRA inventory storage distance", True)), key=lambda x: x[0])
+    # OSM: signal or stop sign found walking along the road past the rails.
+    if attrs.get("osm_storage_m") is not None:
+        ft = _ft(attrs["osm_storage_m"])
+        kind = attrs.get("osm_stop_kind") or "signal"
+        pts = _storage_points(ft)
+        best = max(best, (pts, (kind, ft, "OpenStreetMap", True)), key=lambda x: x[0])
+    # FRA nearby signalized intersection: distance known, side of the tracks not.
+    if attrs.get("fra_ix_ft") is not None and attrs.get("nearby_signal"):
+        ft = attrs["fra_ix_ft"]
+        pts = round(_storage_points(ft) * WEIGHTS["storage_side_unknown"])
+        best = max(best, (pts, ("signal", ft, "FRA inventory", False)), key=lambda x: x[0])
+
+    score, info = best
+    if not score:
+        return 0, []
+    kind, ft, source, side_known = info
+    what = "Traffic signal" if kind == "signal" else "Stop sign"
+    if side_known:
+        room = f"{round(ft)} ft past the tracks ({source})"
+    else:
+        room = f"{round(ft)} ft from the crossing ({source}; may be on either side)"
+    if ft < foul:
+        tail = f"a semi stopped there leaves its trailer on the tracks (needs about {foul} ft)"
+    elif ft < foul + QUEUED_CAR_FT:
+        tail = "a semi stopped behind even one car leaves its trailer on the tracks"
+    else:
+        tail = "a semi stopped behind a short queue leaves its trailer on the tracks"
+    reasons = [f"{what} {room}: {tail}"]
+    if kind == "signal" and (attrs.get("preempted") or attrs.get("pre_signals")):
+        score = max(0, score - WEIGHTS["storage_preempt_credit"])
+        reasons.append(
+            "Signal is tied to the crossing (preemption or pre-signals), which helps clear the tracks"
+        )
+    return score, reasons

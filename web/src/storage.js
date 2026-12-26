@@ -1,23 +1,39 @@
 // Clear storage distance (CSD) and queue clearance time.
-// Mirrors pipeline/railxing/storage.py; see that file for the definitions.
-// Here the same formulas run with the driver's own rig length, and also
-// along the planned route, using the next intersection in the direction of
-// travel (which the inventory, having no direction, cannot know).
+//
+// Definitions (MUTCD Part 8; TTI report 1439-9):
+// * Clear storage distance: from 6 ft past the rail nearest the
+//   intersection to the intersection's stop line. Shorter than the rig, and
+//   a truck waiting at the intersection hangs back over the tracks.
+// * Minimum track clearance distance (MTCD): from 12 ft before the near
+//   track's centerline to 6 ft past the far rail.
+// * Queue clearance time: time for a rig stopped just inside the MTCD to
+//   start moving and clear the tracks.
+//
+// Two sources, the worse one wins:
+// 1. The pipeline's "stop past tracks" score (pipeline/railxing/scoring.py,
+//    storage_score), from FRA storage/intersection distances and
+//    OpenStreetMap stop signs and signals. It assumes a 74 ft semi; here it
+//    is re-rated for the driver's own rig length.
+// 2. The planned route: the next intersection in the direction of travel,
+//    which the inventory, having no direction, cannot know.
 
-export const DEFAULT_VEHICLE_FT = 75;
+export const DEFAULT_VEHICLE_FT = 74;   // tractor + 53 ft trailer (WB-67 ~ 73.5 ft)
+const ENVELOPE_FT = 6;                  // dynamic envelope past the far rail
+const QUEUED_CAR_FT = 25;
 const TRACK_SPACING_FT = 15;
 const GAUGE_FT = 4.71;
-const STOP_SETBACK_FT = 20;
+const STOP_SETBACK_FT = 20;             // intersection node to the stop line
 const MARGIN_FT = 25;
 const TRUCK_ACCEL_FTPS2 = 1.6;
 const START_UP_S = 4;
+const SIDE_UNKNOWN = 0.6;               // scoring.py storage_side_unknown
 export const MIN_WARNING_S = 20;
-export const STORAGE_POINTS = { high: 60, medium: 35, low: 10, none: 0 };
 export const LOOKAHEAD_FT = 500;
+// Route-derived levels as scores, on the same scale as scoring.py.
+export const STORAGE_POINTS = { high: 70, medium: 40, low: 15, none: 0 };
 
 const DOWNGRADE = { high: "medium", medium: "low", low: "low", none: "none" };
 const RANK = { none: 0, low: 1, medium: 2, high: 3 };
-
 export const worse = (a, b) => (RANK[a] >= RANK[b] ? a : b);
 export const downgrade = (lv) => DOWNGRADE[lv];
 
@@ -27,14 +43,15 @@ export function trackSpreadFt(tracks) {
 }
 
 export function farSideOffsetFt(tracks) {
-  return trackSpreadFt(tracks) / 2 + 6;
+  return trackSpreadFt(tracks) / 2 + ENVELOPE_FT;
 }
 
 export function mtcdFt(tracks) {
   const n = Math.max(1, tracks || 1);
-  return 12 + (n - 1) * TRACK_SPACING_FT + GAUGE_FT / 2 + 6;
+  return 12 + (n - 1) * TRACK_SPACING_FT + GAUGE_FT / 2 + ENVELOPE_FT;
 }
 
+// From an intersection node measured along the route from the crossing.
 export function csdFromDistance(distanceFt, tracks) {
   return distanceFt - farSideOffsetFt(tracks) - STOP_SETBACK_FT;
 }
@@ -49,52 +66,41 @@ export function levelForCsd(csd, vehicleFt) {
   return "none";
 }
 
-const ft = (x) => `${Math.round(x)} ft`;
-
-// From the crossing record's inventory fields (nd, nb, ps, nr, ic, pe, tk).
-export function assessInventory(c, vehicleFt = DEFAULT_VEHICLE_FT) {
-  const reasons = [];
-  let level = "none";
-  let csd = null;
-  if (c.ps) {
-    csd = c.ps;
-    level = levelForCsd(csd, vehicleFt);
-    if (level !== "none")
-      reasons.push(`Pre-signal storage distance ${ft(csd)}, ${level === "high" ? "less room than" : "tight for"} a ${ft(vehicleFt)} rig`);
-  } else if (c.nd != null) {
-    csd = csdFromDistance(c.nd, c.tk);
-    level = levelForCsd(csd, vehicleFt);
-    if (level !== "none")
-      reasons.push(`Intersecting road ${ft(c.nd)} from the crossing: about ${ft(Math.max(0, csd))} of clear storage for a ${ft(vehicleFt)} rig`);
-  } else if (c.nb) {
-    const [lo, hi] = c.nb;
-    if (csdFromDistance(hi, c.tk) < vehicleFt) level = "high";
-    else if (csdFromDistance(lo, c.tk) < vehicleFt + MARGIN_FT) level = "medium";
-    if (level !== "none") {
-      csd = Math.max(0, csdFromDistance(lo, c.tk));
-      reasons.push(`Intersecting road ${lo}-${hi} ft from the crossing: storage may be shorter than a ${ft(vehicleFt)} rig`);
-    }
-  } else if (c.nr) {
-    level = "low";
-    reasons.push("Intersecting road within 500 ft of the crossing (distance not recorded)");
-  }
-  if ((level === "high" || level === "medium") && c.ic && c.pe) {
-    level = downgrade(level);
-    reasons.push("Nearby traffic signal is interconnected and preempted for trains");
-  }
-  return { level, csd, reasons };
+// scoring.py _storage_points with the rig length as a parameter. ft is the
+// room past the far rail (sd) or the intersection distance (ix).
+function storagePoints(ft, vehicleFt) {
+  const foul = vehicleFt + ENVELOPE_FT;
+  if (ft < foul) return 70;
+  if (ft < foul + QUEUED_CAR_FT) return 40;
+  if (ft < foul + 2 * QUEUED_CAR_FT) return 15;
+  return 0;
 }
+
+// The pipeline's stop-past-tracks score (c.sg), re-rated for this rig. Any
+// credit the pipeline gave (signal preemption, pre-signals) is kept.
+export function inventoryStoragePoints(c, vehicleFt = DEFAULT_VEHICLE_FT) {
+  if (!c.sg) return 0;
+  const base = c.sd ?? c.ix;
+  if (base == null) return c.sg;
+  const factor = c.sd != null ? 1 : SIDE_UNKNOWN;
+  const atSemi = Math.round(storagePoints(base, DEFAULT_VEHICLE_FT) * factor);
+  const credit = Math.max(0, atSemi - c.sg);
+  return Math.max(0, Math.round(storagePoints(base, vehicleFt) * factor) - credit);
+}
+
+const levelOfPoints = (p) => (p >= 50 ? "high" : p >= 25 ? "medium" : p >= 1 ? "low" : "none");
+const ft = (x) => `${Math.round(x)} ft`;
 
 // Along the route: junction is { distanceFt, turns } for the first
 // intersection past the crossing in the direction of travel. When the route
 // turns there the rig will stop; when it goes straight through it only
 // stops for a signal or a queue, so the level drops one step.
 export function assessRoute(c, junction, vehicleFt = DEFAULT_VEHICLE_FT) {
-  if (!junction || junction.distanceFt > LOOKAHEAD_FT) return { level: "none", csd: null, reasons: [] };
+  if (!junction || junction.distanceFt > LOOKAHEAD_FT) return { level: "none", reasons: [] };
   const csd = csdFromDistance(junction.distanceFt, c.tk);
   let level = levelForCsd(csd, vehicleFt);
-  if (level === "none") return { level, csd, reasons: [] };
-  const room = `about ${ft(Math.max(0, csd))} of storage for a ${ft(vehicleFt)} rig`;
+  if (level === "none") return { level, reasons: [] };
+  const room = `about ${ft(Math.max(0, csd))} of clear storage for a ${ft(vehicleFt)} rig`;
   let reason;
   if (junction.turns) {
     reason = `Route turns at an intersection ${ft(junction.distanceFt)} past the tracks: ${room}`;
@@ -102,18 +108,26 @@ export function assessRoute(c, junction, vehicleFt = DEFAULT_VEHICLE_FT) {
     level = downgrade(level);
     reason = `Intersection ${ft(junction.distanceFt)} past the tracks: ${room} if traffic stops there`;
   }
-  return { level, csd, reasons: [reason] };
+  return { level, reasons: [reason] };
 }
 
-// Inventory and route evidence together; the worse level wins.
-export function assessStorage(c, vehicleFt, junction = null) {
-  const inv = assessInventory(c, vehicleFt);
+// Both sources for one crossing. Returns { level, points, reasons, clearS }.
+// The pipeline's own storage reasons are already in c.r; only what differs
+// for this rig or this route is added here.
+export function assessStorage(c, vehicleFt = DEFAULT_VEHICLE_FT, junction = null) {
+  const invPoints = inventoryStoragePoints(c, vehicleFt);
+  const reasons = [];
+  if (c.sg && levelOfPoints(invPoints) !== levelOfPoints(c.sg)) {
+    reasons.push(invPoints
+      ? `Rated ${levelOfPoints(invPoints)} for your ${ft(vehicleFt)} rig (the note above assumes a 74 ft semi)`
+      : `Your ${ft(vehicleFt)} rig fits past the tracks here (the note above assumes a 74 ft semi)`);
+  }
   const rt = assessRoute(c, junction, vehicleFt);
-  const level = worse(inv.level, rt.level);
-  const reasons = [...inv.reasons, ...rt.reasons];
-  const csds = [inv.csd, rt.level !== "none" ? rt.csd : null].filter((x) => x != null);
-  const out = { level, reasons, csd: csds.length ? Math.min(...csds) : null };
-  if (level !== "none") {
+  reasons.push(...rt.reasons);
+  const points = Math.max(invPoints, STORAGE_POINTS[rt.level]);
+  const level = levelOfPoints(points);
+  const out = { level, points, reasons };
+  if (level === "high" || level === "medium") {
     out.clearS = queueClearanceS(vehicleFt, c.tk);
     let line = `A ${ft(vehicleFt)} rig stopped on the tracks needs about ${Math.round(out.clearS)} s to clear them`;
     if (out.clearS > MIN_WARNING_S) line += `, longer than the ${MIN_WARNING_S} s minimum warning time`;

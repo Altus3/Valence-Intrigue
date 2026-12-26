@@ -7,32 +7,30 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { assessInventory, assessRoute, assessStorage, csdFromDistance, mtcdFt, queueClearanceS } from "../src/storage.js";
+import { assessRoute, assessStorage, csdFromDistance, inventoryStoragePoints, mtcdFt, queueClearanceS } from "../src/storage.js";
 import { assessStructure, feetInches, routePosition } from "../src/structures.js";
 import { normalizeSteps, turnsFromGeometry, turnsFromSteps, namesAt } from "../src/turns.js";
 import { analyzeRoute, hazardOrder } from "../src/hazards.js";
 import { osrmRoute, sampleOsrmResponse } from "./fixtures.js";
 
 // ---------------------------------------------------------------- storage
-// Same cases as pipeline/tests/test_pipeline.py Storage, so the two stay in step.
-test("storage mirrors the pipeline", () => {
-  assert.ok(Math.abs(mtcdFt(1) - (12 + 4.71 / 2 + 6)) < 1e-9);
-  assert.equal(assessInventory({ tk: 1, nd: 60 }).level, "high");
-  assert.equal(assessInventory({ tk: 1, nd: 120 }).level, "medium");
-  assert.equal(assessInventory({ tk: 1, nd: 300 }).level, "none");
-  assert.equal(assessInventory({ tk: 1, nd: 100 }, 75).level, "high");
-  assert.equal(assessInventory({ tk: 1, nd: 100 }, 40).level, "none");
-  assert.equal(assessInventory({ ps: 50, nd: 400 }).level, "high");
-  assert.equal(assessInventory({ nb: [0, 75] }).level, "high");
-  assert.equal(assessInventory({ nb: [75, 200] }).level, "medium");
-  assert.equal(assessInventory({ nb: [200, 500] }).level, "none");
-  assert.equal(assessInventory({ nr: 1 }).level, "low");
-  assert.equal(assessInventory({ tk: 1, nd: 60, ic: 1, pe: 1 }).level, "medium");
-  const t1 = queueClearanceS(75, 1);
-  assert.ok(t1 > 10 && t1 < 20, t1);
+test("pipeline stop-past-tracks score is re-rated for the rig length", () => {
+  // Measured room past the tracks (sd): 60 ft fouls a 74 ft semi.
+  assert.equal(inventoryStoragePoints({ sg: 70, sd: 60 }, 74), 70);
+  assert.equal(inventoryStoragePoints({ sg: 70, sd: 60 }, 40), 40);
+  assert.equal(inventoryStoragePoints({ sg: 70, sd: 60 }, 20), 15);
+  // The pipeline's preemption credit (70 -> 55) is kept.
+  assert.equal(inventoryStoragePoints({ sg: 55, sd: 70 }, 40), 25);
+  assert.equal(inventoryStoragePoints({ sg: 55, sd: 70 }, 30), 0);
+  // Signal distance with the side of the tracks unknown (x 0.6).
+  assert.equal(inventoryStoragePoints({ sg: 42, ix: 60 }, 74), 42);
+  assert.equal(inventoryStoragePoints({ sg: 42, ix: 60 }, 30), 24);
+  assert.equal(inventoryStoragePoints({ ix: 60 }, 74), 0); // no pipeline evidence
 });
 
 test("route storage: turning at the junction keeps the level, going straight drops it", () => {
+  assert.ok(Math.abs(mtcdFt(1) - (12 + 4.71 / 2 + 6)) < 1e-9);
+  assert.ok(Math.abs(csdFromDistance(100, 1) - (100 - 4.71 / 2 - 6 - 20)) < 1e-9);
   assert.equal(assessRoute({ tk: 1 }, { distanceFt: 80, turns: true }).level, "high");
   assert.equal(assessRoute({ tk: 1 }, { distanceFt: 80, turns: false }).level, "medium");
   assert.equal(assessRoute({ tk: 1 }, { distanceFt: 600, turns: true }).level, "none");
@@ -40,12 +38,17 @@ test("route storage: turning at the junction keeps the level, going straight dro
 });
 
 test("assessStorage takes the worse source and adds queue clearance time", () => {
-  const r = assessStorage({ tk: 3, nr: 1 }, 75, { distanceFt: 90, turns: true });
+  const r = assessStorage({ tk: 3 }, 74, { distanceFt: 90, turns: true });
   assert.equal(r.level, "high");
+  assert.equal(r.points, 70);
   assert.ok(r.reasons.some((x) => /needs about \d+ s/.test(x)));
-  assert.ok(r.csd < 75);
-  assert.equal(assessStorage({ tk: 1 }, 75, null).reasons.length, 0);
-  assert.ok(Math.abs(csdFromDistance(100, 1) - (100 - 4.71 / 2 - 6 - 20)) < 1e-9);
+  const short = assessStorage({ sg: 40, sd: 80, tk: 1 }, 20); // 80 ft of room, 20 ft truck
+  assert.equal(short.level, "none");
+  assert.ok(short.reasons.some((x) => /fits past the tracks/.test(x)));
+  assert.equal(assessStorage({ tk: 1 }, 74, null).reasons.length, 0);
+  const t1 = queueClearanceS(74, 1);
+  assert.ok(t1 > 10 && t1 < 20, t1);
+  assert.ok(queueClearanceS(74, 4) > t1);
 });
 
 // ---------------------------------------------------------------- structures
@@ -119,7 +122,8 @@ function buildSample() {
   const py = (args) => execFileSync("python3", args, { cwd: pipeline, stdio: "pipe" });
   py(["sample/make_sample.py"]);
   py(["-m", "railxing.build", "--inventory", "sample/inventory_SYNTHETIC.csv",
-    "--incidents", "sample/incidents_SYNTHETIC.csv", "--out", out, "--year", "2026"]);
+    "--incidents", "sample/incidents_SYNTHETIC.csv", "--osm", "sample/osm_geometry_SYNTHETIC.csv",
+    "--out", out, "--year", "2026"]);
   py(["-m", "railxing.structures", "--nbi", "sample/nbi_SYNTHETIC.txt", "--out", out]);
   const read = (p) => JSON.parse(readFileSync(join(out, p), "utf8"));
   return { crossings: read("tiles/37_-98.json"), structures: read("structures/tiles/37_-98.json") };
@@ -133,16 +137,19 @@ test("sample trip: every hazard kind is found, in order", { skip: !existsSync(pi
     distance: r.distance, duration: r.duration,
     ...normalizeSteps(r.legs[0].steps),
   }));
-  const opts = { profile: "low", heightIn: 162, vehicleFt: 75 };
+  const opts = { profile: "low", heightIn: 162, vehicleFt: 74 };
   for (const r of routes) r.analysis = analyzeRoute(r, data, opts);
   const a = routes[0].analysis;
   const flagged = a.items.filter((i) => i.level !== "none");
   const find = (kind, id) => flagged.find((i) => i.kind === kind && i.ref?.id === id);
 
-  assert.equal(find("crossing", "SYN0008H").level, "high");               // inventory: 60 ft to the road
+  const short = find("crossing", "SYN0013N");                          // signal 60 ft away (FRA)
+  assert.equal(short.level, "high");
+  assert.deepEqual(short.tags, ["Turn at crossing", "Stop past tracks"]);
   const s3 = find("crossing", "SYN0003C");
-  assert.ok(s3.tags.includes("Short storage"), "route-derived storage");   // junction 100 ft ahead
-  assert.ok(s3.reasons.some((r) => /past the tracks/.test(r)));
+  assert.ok(s3.tags.includes("Stop past tracks"), "route-derived storage"); // junction 100 ft ahead
+  assert.ok(s3.reasons.some((r) => /past the tracks: about \d+ ft of clear storage/.test(r)));
+  assert.equal(find("crossing", "SYN0014P").level, "high");              // 70 ft pre-signal storage
   assert.equal(find("crossing", "SYN0001A").level, "high");
   assert.equal(find("structure", "20-SYNB0001").position, "under");        // railroad bridge
   assert.equal(find("structure", "20-SYNB0001").level, "high");            // 12'8"
@@ -161,4 +168,7 @@ test("sample trip: every hazard kind is found, in order", { skip: !existsSync(pi
   const small = analyzeRoute(routes[0], data, { profile: "standard", heightIn: 144, vehicleFt: 35 });
   const rr = small.items.find((i) => i.ref?.id === "20-SYNB0001");
   assert.equal(rr.level, "low");
+  // ...and fits in the 70 ft of storage past SYN0014P.
+  const ps = small.items.find((i) => i.ref?.id === "SYN0014P");
+  assert.equal(ps.storage.points, 0);
 });

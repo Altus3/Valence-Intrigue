@@ -1,12 +1,13 @@
 // Everything that can go wrong for a truck along one route, in travel order.
 //
 // Item kinds:
-//   crossing   - rail crossing: hang-up risk, strike history, short storage
+//   crossing   - rail crossing: hang-up risk, strike history, turn at the
+//                crossing, stop past the tracks (short clear storage)
 //   structure  - bridge or overpass with a low vertical clearance
 //   turn       - turn a tractor-trailer will struggle to make
 
-import { effectiveLevel, matchCrossings } from "./geo.js";
-import { assessInventory, assessStorage, worse } from "./storage.js";
+import { ALERT_LABEL, alertsFor, effectiveLevel, matchCrossings } from "./geo.js";
+import { assessStorage, inventoryStoragePoints } from "./storage.js";
 import { assessStructure, describe, feetInches, routePosition } from "./structures.js";
 import { namesAt, nextJunction, routeJunctions, turnsFromGeometry, turnsFromSteps } from "./turns.js";
 
@@ -15,21 +16,18 @@ export const RANK = { none: 0, low: 1, medium: 2, high: 3 };
 export const KINDS = ["crossing", "structure", "turn"];
 
 // A crossing's level off-route (map markers): no direction is known, so
-// storage comes from the inventory alone.
+// storage comes from the pipeline's score alone, re-rated for this rig.
 export function crossingLevel(c, opts) {
-  return worse(effectiveLevel(c, opts.profile), assessInventory(c, opts.vehicleFt).level);
+  return effectiveLevel({ ...c, sg: inventoryStoragePoints(c, opts.vehicleFt) }, opts.profile);
 }
 
 export function structureLevel(s, opts) {
   return assessStructure(s, opts.heightIn, "unknown").level;
 }
 
-function crossingTags(c, opts, storageLevel) {
-  const tags = [];
-  if ((c.cl || 0) > 0 && effectiveLevel({ cl: c.cl }, opts.profile) !== "none") tags.push("Hang-up risk");
-  if ((c.sk || 0) > 0) tags.push("Strike history");
-  if (storageLevel !== "none") tags.push("Short storage");
-  return tags;
+// Alert labels (medium or worse), with storage as rated for this rig and route.
+function crossingTags(c, opts, storagePoints) {
+  return alertsFor({ ...c, sg: storagePoints }, opts.profile).map((k) => ALERT_LABEL[k]);
 }
 
 // route: { coords, steps (normalized), junctions }; data: { crossings, structures }
@@ -48,14 +46,14 @@ export function analyzeRoute(route, data, opts) {
     const j = nextJunction(junctions, m.along);
     const junction = j && { distanceFt: (j.along - m.along) * 3.28084, turns: j.turns };
     const storage = assessStorage(c, opts.vehicleFt, junction);
-    const level = worse(effectiveLevel(c, opts.profile), storage.level);
+    const level = effectiveLevel({ ...c, sg: storage.points }, opts.profile);
     items.push({
       kind: "crossing",
       along: m.along,
       location: [c.la, c.lo],
       level,
       ref: c,
-      tags: crossingTags(c, opts, storage.level),
+      tags: crossingTags(c, opts, storage.points),
       reasons: [...(c.r || []), ...storage.reasons],
       storage,
     });
@@ -88,7 +86,7 @@ export function analyzeRoute(route, data, opts) {
   for (const it of items) {
     counts[it.level]++;
     if (it.level !== "none") byKind[it.kind]++;
-    if (it.kind === "crossing" && it.storage.level !== "none") byKind.storage++;
+    if (it.kind === "crossing" && it.storage.points >= 25) byKind.storage++;
   }
   return { items, counts, byKind, crossingsOnRoute: crossings.length };
 }

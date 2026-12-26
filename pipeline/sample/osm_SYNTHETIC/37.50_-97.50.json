@@ -1,0 +1,145 @@
+{
+ "version": 0.6,
+ "generator": "railxing SYNTHETIC sample",
+ "elements": [
+  {
+   "type": "node",
+   "id": -1,
+   "lat": 37.6591017,
+   "lon": -97.45
+  },
+  {
+   "type": "node",
+   "id": -2,
+   "lat": 37.66,
+   "lon": -97.45,
+   "tags": {
+    "railway": "level_crossing"
+   }
+  },
+  {
+   "type": "node",
+   "id": -3,
+   "lat": 37.6601617,
+   "lon": -97.45,
+   "tags": {
+    "highway": "stop"
+   }
+  },
+  {
+   "type": "node",
+   "id": -4,
+   "lat": 37.661078,
+   "lon": -97.45
+  },
+  {
+   "type": "way",
+   "id": -5,
+   "nodes": [
+    -1,
+    -2,
+    -3,
+    -4
+   ],
+   "tags": {
+    "highway": "tertiary",
+    "name": "Synthetic Stop Rd"
+   }
+  },
+  {
+   "type": "node",
+   "id": -6,
+   "lat": 37.6596998,
+   "lon": -97.4493046
+  },
+  {
+   "type": "way",
+   "id": -7,
+   "nodes": [
+    -3,
+    -6
+   ],
+   "tags": {
+    "highway": "residential"
+   }
+  },
+  {
+   "type": "node",
+   "id": -8,
+   "lat": 37.67,
+   "lon": -97.2611349
+  },
+  {
+   "type": "node",
+   "id": -9,
+   "lat": 37.67,
+   "lon": -97.26,
+   "tags": {
+    "railway": "level_crossing"
+   }
+  },
+  {
+   "type": "node",
+   "id": -10,
+   "lat": 37.67,
+   "lon": -97.2599433,
+   "tags": {
+    "railway": "level_crossing"
+   }
+  },
+  {
+   "type": "node",
+   "id": -11,
+   "lat": 37.67,
+   "lon": -97.259546,
+   "tags": {
+    "highway": "traffic_signals"
+   }
+  },
+  {
+   "type": "node",
+   "id": -12,
+   "lat": 37.67,
+   "lon": -97.2584112
+  },
+  {
+   "type": "way",
+   "id": -13,
+   "nodes": [
+    -8,
+    -9,
+    -10,
+    -11,
+    -12
+   ],
+   "tags": {
+    "highway": "secondary",
+    "name": "Synthetic Double Track Rd"
+   }
+  },
+  {
+   "type": "node",
+   "id": -14,
+   "lat": 37.6707186,
+   "lon": -97.259546
+  },
+  {
+   "type": "node",
+   "id": -15,
+   "lat": 37.6692814,
+   "lon": -97.259546
+  },
+  {
+   "type": "way",
+   "id": -16,
+   "nodes": [
+    -14,
+    -11,
+    -15
+   ],
+   "tags": {
+    "highway": "secondary"
+   }
+  }
+ ]
+}
