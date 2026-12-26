@@ -3,13 +3,13 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Railxing: rail crossing hazards for semi trucks</title>
+    <title>Railxing: route hazards for semi trucks</title>
   </head>
   <body>
     <aside id="panel">
       <header>
         <h1>Railxing</h1>
-        <p class="tag">Rail crossing hazards for semi trucks</p>
+        <p class="tag">Rail crossings, low bridges and tight turns for semi trucks</p>
       </header>
 
       <div id="data-status" class="status">Loading crossing data…</div>
@@ -28,9 +28,16 @@
           </span>
         </label>
         <fieldset class="profile">
-          <legend>Trailer</legend>
-          <label><input type="radio" name="profile" value="low" checked /> Low clearance (lowboy, drop deck, car hauler, moving van)</label>
-          <label><input type="radio" name="profile" value="standard" /> Standard (dry van, reefer, flatbed)</label>
+          <legend>Your rig</legend>
+          <label><input type="radio" name="profile" value="low" checked /> Low ground clearance (lowboy, drop deck, car hauler, moving van)</label>
+          <label><input type="radio" name="profile" value="standard" /> Standard trailer (dry van, reefer, flatbed)</label>
+          <div class="dims">
+            <label>Height
+              <span><input id="height-ft" type="number" min="5" max="20" step="1" value="13" /> ft
+              <input id="height-in" type="number" min="0" max="11" step="1" value="6" /> in</span></label>
+            <label>Length
+              <span><input id="length-ft" type="number" min="20" max="140" step="1" value="74" /> ft</span></label>
+          </div>
         </fieldset>
         <div class="row">
           <button type="submit" id="plan">Check route</button>
@@ -40,14 +47,15 @@
 
       <div id="message" role="status"></div>
       <section id="routes"></section>
-      <section id="crossings"></section>
+      <section id="hazards"></section>
 
       <footer>
-        Source: FRA Crossing Inventory (Form 6180.71), Highway-Rail Grade Crossing
-        Incident reports (Form 6180.57), and OpenStreetMap road geometry for nearby
-        intersections, traffic signals and stop signs. A planning aid only: inventory records can be
-        out of date, and an unflagged crossing is not a guarantee of clearance. Obey
-        posted signs.
+        Sources: FRA Crossing Inventory (Form 6180.71), FRA Highway-Rail Grade Crossing
+        Incident reports (Form 6180.57), FHWA National Bridge Inventory, OpenStreetMap road
+        geometry for nearby intersections, traffic signals and stop signs, and the route's
+        turn-by-turn directions. Clear storage distances and turn difficulty are
+        estimates. A planning aid only: records can be out of date, and an unflagged
+        hazard is not a guarantee of clearance. Obey posted signs.
       </footer>
     </aside>
     <main id="map"></main>
@@ -56,7 +64,10 @@
       <div><i class="dot medium"></i>Medium</div>
       <div><i class="dot low"></i>Low</div>
       <div><i class="dot none"></i>No flags</div>
-      <small>All crossings appear from zoom 11</small>
+      <div class="shapes first"><span class="sym circle none"></span>Rail crossing</div>
+      <div class="shapes"><span class="sym square none"></span>Low bridge or overpass</div>
+      <div class="shapes"><span class="sym diamond none"></span>Tight turn</div>
+      <small>All crossings and structures appear from zoom 11</small>
     </div>
     <script type="module" src="/src/main.js"></script>
   </body>

@@ -51,6 +51,11 @@ HAZARDS = [
     ("SYN0010K", 37.7300, -97.4200, "Synthetic Near Signal Rd", "N", "0", "Y", []),
     ("SYN0011L", 37.6600, -97.4500, "Synthetic Stop Rd", "N", "0", "Y", []),
     ("SYN0012M", 37.6700, -97.2600, "Synthetic Double Track Rd", "N", "0", "Y", []),
+    # On the web app's demo trip (web/test/fixtures.js): short storage for the
+    # route-level clear storage check.
+    ("SYN0013N", 37.6501, -97.4700, "Synthetic Short Rd", "N", "0", "Y", []),
+    ("SYN0014P", 37.6872, -97.3000, "Synthetic Presignal Rd", "N", "0", "Y", []),
+    ("SYN0015Q", 37.6872, -97.2700, "Synthetic Preempt Rd", "N", "0", "Y", []),
     # Closed and grade-separated crossings: must be dropped by the pipeline.
     ("SYN0006F", 37.7000, -97.3000, "Synthetic Closed Rd", "Y", "1", "Y", []),
     ("SYN0007G", 37.7100, -97.3100, "Synthetic Overpass", "Y", "1", "Y", []),
@@ -67,7 +72,51 @@ TURN_STOP = {
     "SYN0009J": ["1", "120", "1", "1", "1", "", "2", "60", "2"],
     # Signalized intersection 90 ft away, side of the tracks unknown.
     "SYN0010K": ["1", "90", "1", "2", "1", "", "2", "", "2"],
+    # Signalized intersection 60 ft away.
+    "SYN0013N": ["1", "60", "1", "2", "1", "", "2", "", "2"],
+    # Pre-signal storage of 70 ft: too short for a semi, enough for a 40 ft truck.
+    "SYN0014P": ["1", "110", "1", "1", "1", "", "1", "70", "2"],
+    # Signalized intersection 90 ft away, interconnected and preempted.
+    "SYN0015Q": ["1", "90", "1", "2", "2", "1", "2", "", "2"],
 }
+
+# Synthetic NBI structures on the demo trip:
+# (number, lat, lon, carried, crosses, under_m, over_m, length_m)
+STRUCTURES = [
+    ("SYNB0001", 37.6501, -97.4400, "SYNTHETIC RR", "SYNTHETIC RD", "3.86", "99.99", "12"),
+    ("SYNB0002", 37.6872, -97.2500, "I 135", "SYNTHETIC HUMP RD", "4.17", "99.99", "40"),
+    ("SYNB0003", 37.6872, -97.2300, "SYNTHETIC TALL BR", "SYNTHETIC HUMP RD", "5.50", "99.99", "30"),
+    ("SYNB0004", 37.6501, -97.4200, "SYNTHETIC RD", "SYNTHETIC CREEK", "0", "4.00", "35"),
+]
+NBI_HEADER = [
+    "STATE_CODE_001", "STRUCTURE_NUMBER_008", "RECORD_TYPE_005A", "ROUTE_PREFIX_005B",
+    "ROUTE_NUMBER_005D", "FEATURES_DESC_006A", "FACILITY_CARRIED_007", "LOCATION_009",
+    "MIN_VERT_CLR_010", "LAT_016", "LONG_017", "OPEN_CLOSED_POSTED_041", "STRUCTURE_LEN_MT_049",
+    "VERT_CLR_OVER_MT_053", "VERT_CLR_UND_REF_054A", "VERT_CLR_UND_054B",
+]
+
+
+def dms(value, digits):
+    """Decimal degrees to NBI DDMMSSss / DDDMMSSss."""
+    v = abs(value)
+    d = int(v)
+    m = int((v - d) * 60)
+    s = round(((v - d) * 60 - m) * 60 * 100)
+    return f"{d:0{digits - 6}d}{m:02d}{s:04d}"
+
+
+def write_nbi():
+    """NBI-style delimited file: single-quoted text, as FHWA publishes it."""
+    rows = []
+    for num, lat, lon, carried, crosses, under, over, length in STRUCTURES:
+        rows.append(["20", num, "1", "", "", crosses, carried, "SYNTHETIC LOCATION", over,
+                     dms(lat, 8), dms(lon, 9), "A", length, over,
+                     "H" if under != "0" else "N", under])
+    with open(os.path.join(HERE, "nbi_SYNTHETIC.txt"), "w", newline="") as f:
+        w = csv.writer(f, quotechar="'", quoting=csv.QUOTE_ALL)
+        w.writerow(NBI_HEADER)
+        w.writerows(rows)
+    return len(rows)
 
 
 def offset(lat, lon, north_m, east_m):
@@ -162,8 +211,9 @@ def main():
     os.makedirs(osm_dir, exist_ok=True)
     with open(os.path.join(osm_dir, "37.50_-97.50.json"), "w") as f:
         json.dump(synthetic_osm(), f, indent=1)
+    n_structures = write_nbi()
     print(f"{len(inv_rows)} synthetic crossings, {len(inc_rows)} synthetic incidents, "
-          f"OSM geometry for 2 crossings")
+          f"OSM geometry for 2 crossings, {n_structures} synthetic structures")
 
 
 if __name__ == "__main__":

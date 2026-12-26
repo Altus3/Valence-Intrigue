@@ -118,6 +118,11 @@ def inventory_record(r):
         codes.parse_count(r["cantilevers_off_lane"])
     if active is None and hardware:
         active = True
+    # Main plus other tracks: the clear storage and track clearance distances
+    # in the web app depend on how wide the whole crossing is.
+    main = codes.parse_int(r["tracks"])
+    other = codes.parse_int(r["other_tracks"])
+    tracks = None if main is None and other is None else (main or 0) + (other or 0)
     # Form 71 IV.6: intersecting roadway within 500 ft, approximate distance.
     near = codes.parse_bool(r["intersection_near"])
     fra_ix_ft = codes.positive_float(r["intersection_distance"]) if near is not False else None
@@ -135,7 +140,7 @@ def inventory_record(r):
         "active": active,
         "trains": trains,
         "speed": codes.parse_int(r["max_speed"]),
-        "tracks": codes.parse_int(r["tracks"]),
+        "tracks": tracks,
         "aadt": codes.parse_int(r["aadt"]),
         "pct_trucks": codes.parse_int(r["pct_trucks"]),
         "angle": r["angle"].strip(),

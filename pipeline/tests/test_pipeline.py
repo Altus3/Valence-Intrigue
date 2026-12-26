@@ -352,5 +352,52 @@ class BuildSample(unittest.TestCase):
         self.assertEqual(self.meta["crossings"], len(self.all))
 
 
+
+from railxing import structures  # noqa: E402
+
+
+class Structures(unittest.TestCase):
+    def test_clearance(self):
+        self.assertAlmostEqual(structures.clearance_in("4.11"), 161.8, places=1)
+        self.assertAlmostEqual(structures.clearance_in("0411"), 161.8, places=1)
+        self.assertIsNone(structures.clearance_in("99.99"))
+        self.assertIsNone(structures.clearance_in("0"))
+        self.assertIsNone(structures.clearance_in("'9999'"))
+
+    def test_coords(self):
+        self.assertAlmostEqual(structures.nbi_coord("37390036", False), 37.6501, places=4)
+        self.assertAlmostEqual(structures.nbi_coord("097262400", True), -97.44, places=4)
+        self.assertAlmostEqual(structures.nbi_coord("97262400", True), -97.44, places=4)
+        self.assertAlmostEqual(structures.nbi_coord("-97.44", True), -97.44)
+
+    def test_route_ref(self):
+        self.assertEqual(structures.route_ref("1", "00035"), "I 35")
+        self.assertEqual(structures.route_ref("2", "'00081'"), "US 81")
+
+    def test_build_sample(self):
+        out = tempfile.mkdtemp()
+        meta = structures.build(os.path.join(SAMPLE, "nbi_SYNTHETIC.txt"), out, log=lambda *a: None)
+        self.assertEqual(meta["structures"], 3)  # the 5.5 m one is not a hazard
+        with open(os.path.join(out, "structures", "tiles", "37_-98.json")) as f:
+            recs = {r["id"]: r for r in json.load(f)}
+        self.assertAlmostEqual(recs["20-SYNB0001"]["u"], 152.0, places=0)
+        self.assertEqual(recs["20-SYNB0001"]["x"], "SYNTHETIC RD")
+        self.assertIn("o", recs["20-SYNB0004"])
+        self.assertNotIn("u", recs["20-SYNB0004"])
+
+    def test_route_under_records(self):
+        path = os.path.join(tempfile.mkdtemp(), "nbi.txt")
+        with open(path, "w") as f:
+            f.write("'STATE_CODE_001','STRUCTURE_NUMBER_008','RECORD_TYPE_005A','ROUTE_PREFIX_005B',"
+                    "'ROUTE_NUMBER_005D','FEATURES_DESC_006A','FACILITY_CARRIED_007','MIN_VERT_CLR_010',"
+                    "'LAT_016','LONG_017','VERT_CLR_UND_REF_054A','VERT_CLR_UND_054B'\n")
+            f.write("'20','X1','1','','','I-35, MAIN ST','ELM ST','99.99','37390036','097262400','H','4.50'\n")
+            f.write("'20','X1','2','1','00035','','','4.20','37390036','097262400','',''\n")
+        s = structures.read_structures(path, log=lambda *a: None)["20-X1"]
+        self.assertEqual(s["features"], "I-35, MAIN ST")  # comma inside quotes survives
+        self.assertEqual(structures.compact(s)["u"], structures.clearance_in("4.20"))
+        self.assertEqual(structures.compact(s)["ur"], ["I 35"])
+
+
 if __name__ == "__main__":
     unittest.main()

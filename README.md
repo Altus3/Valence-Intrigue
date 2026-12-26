@@ -1,48 +1,67 @@
 # Railxing Warning
 
-Railxing warns semi truck drivers about dangerous highway-rail grade crossings
-when they plan a route. It maps every open at-grade crossing in the FRA Crossing
-Inventory and flags four kinds of danger:
+Railxing warns semi truck drivers about hazards on a planned route. It maps
+every open at-grade crossing in the FRA Crossing Inventory and every low bridge
+in the FHWA National Bridge Inventory, and flags:
 
-* **Clearance risk**: crossings where a low-ground-clearance trailer (lowboy,
+At rail crossings:
+
+* **Hang-up risk**: crossings where a low-ground-clearance trailer (lowboy,
   drop deck, car hauler, moving van) can hang up on the tracks.
 * **Strike history**: crossings where vehicles have been hit by trains, from
   FRA Form 57 incident reports.
-* **Tight turn**: crossings right next to an intersection, where a semi turning
-  there off-tracks and its trailer can strike the crossing's gates, lights or
-  signal masts.
-* **Stop past tracks**: crossings with a traffic signal or stop sign so soon
-  after the tracks that a semi stopped for it is left with its trailer on the
-  crossing.
+* **Turn at crossing**: crossings right next to an intersection, where a semi
+  turning there off-tracks and its trailer can strike the crossing's gates,
+  lights or signal masts.
+* **Stop past tracks** (limited clear storage distance): a traffic signal,
+  stop sign or intersection so soon after the tracks that a rig stopped there
+  is left with its trailer on the crossing.
+
+Elsewhere on the route:
+
+* **Low bridges and overpasses**: vertical clearance below the load, or within
+  a foot of it.
+* **Tight turns**: U-turns, sharp turns, roundabouts and right turns between
+  local streets in a tight grid.
 
 Enter a start and end point (or import a GPX/GeoJSON route from your truck
-navigation app). Railxing shows up to three route alternatives, counts the high,
-medium and low risk crossings on each, picks the one with the fewest serious
-hazards, and lists every flagged crossing by mile marker with the reasons.
+navigation app) and your rig's height and length. Railxing shows up to three
+route alternatives, counts the high, medium and low hazards on each, picks the
+one with the fewest serious hazards, and lists every hazard by mile marker with
+the reasons.
 
-> Railxing is a planning aid. FRA inventory records are reported by railroads
-> and states and can be wrong or out of date. An unflagged crossing is not a
-> guarantee of clearance. Always obey posted signs.
+> Railxing is a planning aid. FRA and NBI records are reported by railroads
+> and states and can be wrong or out of date, and clear storage and turn
+> difficulty are estimates. An unflagged hazard is not a guarantee of
+> clearance. Always obey posted signs.
 
 ## How it works
 
 ```
 pipeline/   Python (standard library only): download, join, score, write tiles
+            railxing.build (crossings), railxing.osm (road geometry),
+            railxing.structures (bridges)
 web/        Static web app (Vite + Leaflet): map, routing, route hazard check
 ```
 
-1. `railxing.fetch` downloads the two FRA datasets from data.transportation.gov.
+1. `railxing.fetch` downloads the two FRA datasets from data.transportation.gov
+   and the National Bridge Inventory from fhwa.dot.gov.
    Optionally, `railxing.osm` downloads OpenStreetMap roads, traffic signals
    and stop signs around every crossing and measures the turn and stop
-   distances (see [Tight turns and stops past the tracks](#tight-turns-and-stops-past-the-tracks)).
+   distances (see [Turns at the crossing and stops past the tracks](#turns-at-the-crossing-and-stops-past-the-tracks)).
 2. `railxing.build` streams the inventory, drops closed and grade-separated
    crossings, joins each crossing to its incident history, scores it, and
    writes static JSON:
    * `hazards.json`: every medium and high crossing nationwide, drawn at all zoom levels
    * `tiles/LAT_LON.json`: every open at-grade crossing, in 1-degree tiles, loaded on demand
    * `meta.json`: counts, build date, and the column mapping used
-3. The web app routes with OSRM, loads only the tiles the route passes
-   through, and matches crossings within 30 m of the route line.
+3. `railxing.structures` keeps every bridge or overpass with a vertical
+   clearance under 18 ft and writes the same kind of tiles under `structures/`.
+4. The web app routes with OSRM (with turn-by-turn steps), loads only the
+   tiles the route passes through, matches crossings within 30 m and
+   structures within 40 m (or half the structure's length) of the route line,
+   re-rates storage for the driver's rig length and the direction of travel,
+   and checks every turn.
 
 Because the output is static files, the whole app can be hosted on any static
 host (GitHub Pages, S3, Netlify) with no server.
@@ -80,8 +99,11 @@ the closest proxy the FRA data has for a hang-up, so it counts toward both
 scores.
 
 The **trailer** setting in the app changes how much clearance evidence counts:
-"Low clearance" uses it in full, "Standard" counts it at half. Tight-turn and
-stop-past-tracks scores apply to every semi.
+"Low clearance" uses it in full, "Standard" counts it at half. Turn-at-crossing
+and stop-past-tracks scores apply to every semi. The pipeline scores stop past
+tracks for a 74 ft semi; the app re-rates it for the rig length the driver
+enters, keeping any preemption credit (see
+[Clear storage distance](#clear-storage-distance)).
 
 Train volume, train speed and warning devices (passive crossbucks vs. gates)
 are shown in each crossing's details but don't change the score: they say how
@@ -105,11 +127,16 @@ python3 -m railxing.fetch --dest raw
 python3 -m railxing.build --inventory raw/inventory.csv --incidents raw/incidents.csv --out ../web/public/data
 ```
 
-Or, to try the app offline, use the **synthetic** sample (247 invented crossings
-near Wichita, KS, with ids starting `SYN`; the app shows a banner saying so):
+```bash
+python3 -m railxing.structures --nbi raw/nbi.txt --out ../web/public/data
+```
+
+Or, to try the app offline, use the **synthetic** sample (253 invented crossings
+and 4 invented bridges near Wichita, KS, with ids starting `SYN`; the app shows
+a banner saying so):
 
 ```bash
-python3 sample/make_sample.py && python3 -m railxing.build --inventory sample/inventory_SYNTHETIC.csv --incidents sample/incidents_SYNTHETIC.csv --out ../web/public/data
+python3 sample/make_sample.py && python3 -m railxing.build --inventory sample/inventory_SYNTHETIC.csv --incidents sample/incidents_SYNTHETIC.csv --out ../web/public/data && python3 -m railxing.structures --nbi sample/nbi_SYNTHETIC.txt --out ../web/public/data
 ```
 
 Add the OpenStreetMap step (optional but recommended: the FRA inventory has no
@@ -148,7 +175,7 @@ cd pipeline && python3 -m unittest discover -s tests
 cd web && npm test
 ```
 
-## Tight turns and stops past the tracks
+## Turns at the crossing and stops past the tracks
 
 Two sources, used together; the worse reading wins.
 
@@ -186,6 +213,76 @@ shared and rate limited: a national run is thousands of requests, so use a
 self-hosted Overpass (`--url`) for that. OSM data is © OpenStreetMap
 contributors under the ODbL; the app credits it.
 
+## Clear storage distance
+
+Definitions follow MUTCD Part 8 and TTI report 1439-9:
+
+* **Clear storage distance (CSD)**: from 6 ft past the rail nearest the
+  intersection to the intersection's stop line.
+* **Minimum track clearance distance (MTCD)**: from 12 ft before the near
+  track's centerline to 6 ft past the far rail.
+* **Queue clearance time**: how long a rig stopped just inside the MTCD needs
+  to start moving and clear the tracks.
+
+Railxing estimates it two ways and keeps the worse:
+
+1. **Per crossing, in the pipeline**: the stop-past-tracks score above, from
+   FRA storage and intersection distances and OpenStreetMap stop signs and
+   signals. It is scored for a 74 ft semi (a tractor plus a 53 ft trailer; the
+   AASHTO WB-67 design vehicle is 73.5 ft). The app re-rates it for the rig
+   length the driver enters, so a 40 ft straight truck isn't warned about room
+   it doesn't need.
+2. **Along the planned route, in the app**: the distance from the crossing to
+   the next intersection *in the direction of travel*, from the router's
+   intersection list, which the inventory, having no direction, can't know.
+   `CSD ≈ distance − (half the track spread + 6 ft) − 20 ft stop-line
+   setback`. It is high when CSD is shorter than the rig and medium within
+   25 ft of it. If the route turns at that intersection the rig will stop, so
+   the level stands; if it goes straight through it only stops for a signal
+   or a queue, so the level drops one step.
+
+Each crossing flagged medium or worse also shows the queue clearance time,
+assuming 4 s to get moving and 1.6 ft/s² acceleration, marked when it exceeds
+the MUTCD 20 s minimum warning time. The constants are in `web/src/storage.js`.
+
+## Low bridges and overpasses
+
+From the NBI, per structure: **under clearance** (item 54B when 54A is "H",
+highway beneath, and item 10 on the "route under" records) and **over-deck
+clearance** (item 53, for trusses and covered bridges). Against the driver's
+load height:
+
+| Clearance | Level |
+|---|---|
+| below the load | high: do not attempt |
+| within 6 in | medium |
+| within 12 in | low |
+
+A map point can't say whether the route passes over or under a structure, so
+Railxing compares the route's road names and numbers near the structure with
+what the NBI says it carries and crosses. A railroad bridge is always over the
+route; a bridge over a creek always carries it. When it still can't tell, it
+uses the lower clearance. NBI clearances are measured, not posted: posted
+signs are usually a few inches lower and always govern.
+
+## Tight turns on the route
+
+Separate from turns at a crossing: every turn on the route is checked. No
+national dataset records curb radii, so turns are judged from the route's own
+turn-by-turn steps:
+
+| Turn | Level |
+|---|---|
+| U-turn (150° or more) or sharp turn (115° or more) | high |
+| Right turn between local streets (no route number) in a tight grid | high |
+| Right turn between local streets, or a roundabout | medium |
+| Left turn between local streets in a tight grid | medium |
+| Left turn between local streets; turns among closely spaced intersections | low |
+
+"Tight grid" means two or more other intersections within 120 m. Ramps are not
+flagged. Imported GPX routes have no street details, so only the angle of each
+bend is used.
+
 ## FRA column names
 
 Socrata exports name columns differently depending on how they are pulled, and
@@ -201,7 +298,9 @@ The build also logs which column it used for each field and warns if the hump,
 W10-5, intersection or storage distance fields are missing. The intersection and
 storage field spellings in `config.py` beyond the GCIS names are best guesses
 at the Socrata display names, so check them against a real download. If a field shows as missing, add the file's
-spelling to its candidate list.
+spelling to its candidate list. The same applies to the NBI (`NBI_COLUMNS`):
+FHWA is moving the NBI to the new SNBI format, whose files use different field
+names.
 
 ## Configuration
 
@@ -216,6 +315,11 @@ The web app's external services are set at build time:
 
 ## Known limits and next steps
 
+* **Storage along the route and tight turns are estimates.** The router
+  doesn't say which intersections have stop signs or signals, or how wide the
+  curb returns are. The OpenStreetMap step covers crossings; the same Overpass
+  data (`traffic_signals`, `stop`, `maxheight` tags) could sharpen route
+  turns and bridge clearances too.
 * **No vertical profile data.** The FRA inventory records whether a crossing is
   humped and whether a W10-5 sign is posted, but not how high the hump is, so
   Railxing can't compare a crossing to a specific trailer's ground clearance.

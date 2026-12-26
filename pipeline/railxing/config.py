@@ -59,6 +59,7 @@ INVENTORY_COLUMNS = {
     "night_thru": ["NghtThru", "NightThru", "NighttimeThroughTrains"],
     "max_speed": ["MaxTimetableSpeed", "MaxTtSpd", "MaxSpeed"],
     "tracks": ["MainTracks", "MainTrk", "TotalTracks"],
+    "other_tracks": ["OtherTracks", "OthrTrk", "OtherTrk"],
     "aadt": ["AADT", "Aadt", "AnnualAverageDailyTraffic"],
     # Turning and stopping near the crossing. GCIS field names (FRA GCIS Data
     # Dictionary v3.2) come first, then Socrata-style display names.
@@ -140,3 +141,31 @@ OSM_MATCH_M = 50          # OSM crossing to FRA crossing match radius
 OSM_SIBLING_M = 40        # crossing nodes this close on one road are one crossing (multi-track)
 # Tags that may carry the USDOT/FRA crossing number on an OSM crossing node.
 OSM_REF_TAGS = ["ref:usdot", "ref:fra", "usdot:ref", "fra:ref", "ref:crossing"]
+
+
+# FHWA National Bridge Inventory, delimited ("one file") format. Item numbers
+# are in the names: MIN_VERT_CLR_010 is item 10, and so on. Clearances are
+# in metres (XX.XX); 99.99 means unlimited.
+NBI_URL = "https://www.fhwa.dot.gov/bridge/nbi/{year}hwybronefiledel.zip"
+
+NBI_COLUMNS = {
+    "state": ["STATE_CODE_001", "StateCode"],
+    "structure": ["STRUCTURE_NUMBER_008", "StructureNumber"],
+    # 1 = route carried on the structure; 2 or A-Z = route(s) under it
+    "record_type": ["RECORD_TYPE_005A", "RecordType"],
+    "route_prefix": ["ROUTE_PREFIX_005B", "RoutePrefix"],
+    "route_number": ["ROUTE_NUMBER_005D", "RouteNumber"],
+    "features": ["FEATURES_DESC_006A", "FeaturesIntersected"],
+    "carried": ["FACILITY_CARRIED_007", "FacilityCarried"],
+    "location": ["LOCATION_009", "Location"],
+    "min_clearance": ["MIN_VERT_CLR_010", "MinVertClr"],
+    "latitude": ["LAT_016", "Latitude"],
+    "longitude": ["LONG_017", "Longitude"],
+    "length_m": ["STRUCTURE_LEN_MT_049", "StructureLength"],
+    "over_clearance": ["VERT_CLR_OVER_MT_053", "VertClrOver"],
+    # H = highway beneath, R = railroad beneath, N = neither
+    "under_ref": ["VERT_CLR_UND_REF_054A", "VertClrUndRef"],
+    "under_clearance": ["VERT_CLR_UND_054B", "VertClrUnd"],
+    # K = closed to traffic
+    "status": ["OPEN_CLOSED_POSTED_041", "OpenClosedPosted"],
+}
