@@ -6,6 +6,16 @@
     <title>Railxing: route hazards for semi trucks</title>
   </head>
   <body>
+    <!--
+      The page's fixed parts. JavaScript finds elements by their id, so if you
+      rename an id here, search web/src/ for it as well.
+
+      Left empty here and filled in by web/src/panel.js:
+        #data-status  what data is loaded
+        #message      progress and errors
+        #routes       one card for each route choice
+        #hazards      the list of hazards on the selected route
+    -->
     <aside id="panel">
       <header>
         <h1>Railxing</h1>
@@ -27,6 +37,7 @@
             <button type="button" class="pick" data-target="to" title="Pick on map">Map</button>
           </span>
         </label>
+        <!-- The truck. Changing any of these re-rates every hazard. -->
         <fieldset class="profile">
           <legend>Your rig</legend>
           <label><input type="radio" name="profile" value="low" checked /> Low ground clearance (lowboy, drop deck, car hauler, moving van)</label>
@@ -58,7 +69,8 @@
         hazard is not a guarantee of clearance. Obey posted signs.
       </footer>
     </aside>
-    <main id="map"></main>
+    <main id="map"></main> <!-- Leaflet draws the map in here: web/src/map.js -->
+    <!-- The zoom level below is ALL_POINTS_ZOOM in map.js. -->
     <div id="legend">
       <div><i class="dot high"></i>High</div>
       <div><i class="dot medium"></i>Medium</div>

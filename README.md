@@ -37,10 +37,14 @@ the reasons.
 
 ## How it works
 
+**New to the code?** Start with the [developer guide](docs/DEVELOPER_GUIDE.md).
+It explains the vocabulary, what each file does, and how to make common changes.
+
 ```
 pipeline/   Python (standard library only): download, join, score, write tiles
             railxing.build (crossings), railxing.osm (road geometry),
             railxing.structures (bridges)
+docs/       Developer guide
 web/        Static web app (Vite + Leaflet): map, routing, route hazard check
 ```
 
@@ -81,7 +85,6 @@ low >= 1). When two or more are 25 or more, 10 points are added. Weights live in
 | Unpaved roadway | Form 71, Part IV | clearance +10 |
 | Unconsolidated surface | Form 71, Part IV | clearance +5 |
 | Each vehicle strike | Form 57 | strike +15, +5 if a truck or bus, +10 if fatal or +4 if injuries |
-
 | Intersection within 50 ft / 100 ft of the crossing | Form 71 IV.6 or OpenStreetMap | turn +50 / +35 |
 | Intersection within 150 ft, measured along the road | OpenStreetMap | turn +15 |
 | Sharp turn there (roads meet at 70° or less) | OpenStreetMap | turn +20 |
@@ -203,7 +206,7 @@ away from every `railway=level_crossing` node to the first intersection
 OSM crossings are joined to FRA crossings by a USDOT number tag
 (`ref:usdot` and similar) when present, otherwise by the nearest OSM crossing
 within 50 m. Tunables are in `pipeline/railxing/config.py` (`OSM_*`) and
-`scoring.py`.
+`pipeline/railxing/osm_geometry.py`.
 
 Limits: OSM coverage of stop signs is patchy in rural areas, so a missing stop
 sign is not proof there isn't one. Nothing here knows the actual turning radius

@@ -1,3 +1,15 @@
+"""Tests for the data pipeline.
+
+    cd pipeline && python3 -m unittest discover -s tests
+
+Most tests check one small function on made-up input. BuildSample, near the
+end, runs the whole build on the sample data and checks what comes out.
+
+These also work as examples. To see what a function does with a given input,
+find its test. When you change a scoring weight, expect some of these to fail:
+update the expected numbers once you are sure the change is what you want.
+"""
+
 import json
 import os
 import sys
@@ -6,21 +18,23 @@ import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
-from railxing import codes  # noqa: E402
-from railxing.build import build, parse_year  # noqa: E402
+from railxing import codes, osm, osm_geometry, structures  # noqa: E402
+from railxing.build import build  # noqa: E402
 from railxing.columns import resolve  # noqa: E402
 from railxing.config import INVENTORY_COLUMNS  # noqa: E402
-from railxing import osm  # noqa: E402
 from railxing.scoring import (  # noqa: E402
     FT_PER_M, IncidentSummary, add_incident, combine, score_crossing, storage_score, turn_score,
 )
 
 SAMPLE = os.path.join(os.path.dirname(__file__), "..", "sample")
 
+# An ordinary paved crossing with nothing wrong. Tests add one thing to it at a
+# time, like this: {**BASE, "hump": True}
 BASE = {"hump": False, "low_clearance_signs": 0, "paved": True, "unconsolidated": False}
 
 
 def incidents(*rows, year=2026):
+    """Build a collision history from (year, vehicle, position, killed, injured) rows."""
     s = IncidentSummary()
     for y, user, pos, k, i in rows:
         add_incident(s, year=y, user=user, position=pos, killed=k, injured=i, current_year=year)
@@ -28,6 +42,8 @@ def incidents(*rows, year=2026):
 
 
 class Codes(unittest.TestCase):
+    """The same fact, spelled different ways, must decode to the same value."""
+
     def test_highway_user(self):
         self.assertEqual(codes.highway_user("C"), "C")
         self.assertEqual(codes.highway_user("Truck-trailer"), "C")
@@ -58,10 +74,10 @@ class Codes(unittest.TestCase):
         self.assertEqual(codes.parse_count(""), 0)
 
     def test_year(self):
-        self.assertEqual(parse_year("2019", ""), 2019)
-        self.assertEqual(parse_year("", "06/15/2019 12:00"), 2019)
-        self.assertEqual(parse_year("98", ""), 1998)
-        self.assertEqual(parse_year("05", ""), 2005)
+        self.assertEqual(codes.parse_year("2019", ""), 2019)
+        self.assertEqual(codes.parse_year("", "06/15/2019 12:00"), 2019)
+        self.assertEqual(codes.parse_year("98", ""), 1998)
+        self.assertEqual(codes.parse_year("05", ""), 2005)
 
 
 class Columns(unittest.TestCase):
@@ -74,6 +90,8 @@ class Columns(unittest.TestCase):
 
 
 class Scoring(unittest.TestCase):
+    """Hang-up and strike scores, and how they turn into levels."""
+
     def test_clean_crossing_is_none(self):
         r = score_crossing(BASE, None)
         self.assertEqual(r["level"], "none")
@@ -134,6 +152,8 @@ class TurnAndStorageCodes(unittest.TestCase):
 
 
 class TightTurn(unittest.TestCase):
+    """The "turn at crossing" score."""
+
     def test_no_intersection_no_score(self):
         self.assertEqual(turn_score(BASE), (0, []))
 
@@ -164,6 +184,8 @@ class TightTurn(unittest.TestCase):
 
 
 class StopAfterTracks(unittest.TestCase):
+    """The "stop past tracks" score. A semi needs 80 ft (74 ft plus 6 ft of clearance)."""
+
     def test_tiers(self):
         self.assertEqual(storage_score({**BASE, "fra_storage_ft": 60})[0], 70)   # semi fouls
         self.assertEqual(storage_score({**BASE, "fra_storage_ft": 90})[0], 40)   # one car ahead
@@ -200,7 +222,11 @@ class StopAfterTracks(unittest.TestCase):
 
 
 def _osm(nodes, ways):
-    """nodes: {id: (north_m, east_m, tags)} around a fixed point; ways: [(nodes, tags)]."""
+    """Draw a tiny road map in the layout Overpass replies with.
+
+    nodes: {id: (meters north, meters east, tags)}, measured from a fixed point
+    ways:  [([node ids], tags)]
+    """
     import math
 
     lat0, lon0 = 37.0, -97.0
@@ -217,6 +243,8 @@ XING = {"railway": "level_crossing"}
 
 
 class OsmGeometry(unittest.TestCase):
+    """Measuring roads. In these maps node 2 is the crossing, at (0, 0)."""
+
     def test_stop_sign_and_sharp_turn(self):
         els = _osm(
             {1: (-100, 0, {}), 2: (0, 0, XING), 3: (20, 0, {"highway": "stop"}), 4: (120, 0, {}),
@@ -225,7 +253,7 @@ class OsmGeometry(unittest.TestCase):
         )
         [row] = osm.analyze(els)
         self.assertAlmostEqual(row["ix_m"], 20, delta=0.5)
-        self.assertAlmostEqual(row["storage_m"], 20 - osm.HALF_GAUGE_M, delta=0.5)
+        self.assertAlmostEqual(row["storage_m"], 20 - osm_geometry.HALF_GAUGE_M, delta=0.5)
         self.assertEqual(row["stop_kind"], "stop")
         self.assertLess(row["angle"], 70)
 
@@ -236,7 +264,7 @@ class OsmGeometry(unittest.TestCase):
             [([1, 2, 3, 4], {"highway": "primary"}), ([5, 3, 6], {"highway": "primary"})],
         )
         [row] = osm.analyze(els)
-        self.assertAlmostEqual(row["storage_m"], 40 - osm.HALF_GAUGE_M - osm.SIGNAL_SETBACK_M, delta=0.5)
+        self.assertAlmostEqual(row["storage_m"], 40 - osm_geometry.HALF_GAUGE_M - osm_geometry.SIGNAL_SETBACK_M, delta=0.5)
         self.assertAlmostEqual(row["angle"], 90, delta=2)
         self.assertEqual(row["stop_kind"], "signal")
 
@@ -267,7 +295,7 @@ class OsmGeometry(unittest.TestCase):
         )
         rows = osm.analyze(els)
         self.assertEqual(len(rows), 1)  # both tracks are one crossing
-        self.assertAlmostEqual(rows[0]["storage_m"], 25 - osm.HALF_GAUGE_M, delta=0.5)
+        self.assertAlmostEqual(rows[0]["storage_m"], 25 - osm_geometry.HALF_GAUGE_M, delta=0.5)
 
     def test_driveway_is_not_an_intersection(self):
         els = _osm(
@@ -288,6 +316,8 @@ class OsmGeometry(unittest.TestCase):
 
 
 class BuildSample(unittest.TestCase):
+    """Runs the whole build once, then checks the files it wrote."""
+
     @classmethod
     def setUpClass(cls):
         import subprocess
@@ -352,11 +382,9 @@ class BuildSample(unittest.TestCase):
         self.assertEqual(self.meta["crossings"], len(self.all))
 
 
-
-from railxing import structures  # noqa: E402
-
-
 class Structures(unittest.TestCase):
+    """Low bridges from the National Bridge Inventory."""
+
     def test_clearance(self):
         self.assertAlmostEqual(structures.clearance_in("4.11"), 161.8, places=1)
         self.assertAlmostEqual(structures.clearance_in("0411"), 161.8, places=1)

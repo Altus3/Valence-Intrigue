@@ -1,8 +1,13 @@
+// Tests for each kind of hazard, then one test of the whole system together.
+//
+// That last test runs the real Python pipeline on the sample data and checks
+// a trip through it, so it needs python3. It is what catches the pipeline and
+// the app disagreeing, for example if a record key is renamed on one side.
+
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync, existsSync } from "node:fs";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -117,6 +122,7 @@ test("turns from imported geometry", () => {
 const here = fileURLToPath(new URL(".", import.meta.url));
 const pipeline = join(here, "..", "..", "pipeline");
 
+// Build the sample data in a temporary folder and load the tile the trip uses.
 function buildSample() {
   const out = mkdtempSync(join(tmpdir(), "railxing-"));
   const py = (args) => execFileSync("python3", args, { cwd: pipeline, stdio: "pipe" });
