@@ -1,19 +1,33 @@
-"""Write SYNTHETIC sample files shaped like the FRA exports.
-
-These are invented crossings around Wichita, KS, for development and tests
-only. Crossing ids start with "SYN" so they can never be mistaken for real
-FRA records. Build real data with `python -m railxing.fetch` instead.
+"""Make small, invented data files so you can run everything offline.
 
     python sample/make_sample.py
+
+It writes files in the same layouts as the real downloads: crossings,
+collisions, bridges and OpenStreetMap roads. None of it is real. Every id
+starts with "SYN", and "SYNTHETIC" in the file names makes the app show a
+warning banner. For real data, use `python -m railxing.fetch`.
+
+There are two parts:
+
+* a few crossings placed by hand, each showing one kind of hazard. The tests
+  check these by id, so take care when changing them.
+* a couple of hundred ordinary crossings as background.
+
+The random numbers start from a fixed seed, so every run gives exactly the
+same files.
 """
 
 import csv
 import json
+import math
 import os
 import random
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
+# ------------------------------------------------------ invented crossings
+
+# Column names a real file might use (see INVENTORY_COLUMNS in config.py)
 INV_HEADER = [
     "CrossingID", "Latitude", "Longitude", "StateName", "CountyName", "CityName",
     "Street", "HighwayName", "RailroadName", "CrossingPosition", "CrossingType",
@@ -30,8 +44,9 @@ INC_HEADER = [
     "TotalKilled", "TotalInjured",
 ]
 
-# Hand-placed hazards: (id, lat, lon, street, hump, w10_5, paved, incidents)
-# incidents: list of (year, user, position, killed, injured)
+# Crossings placed by hand:
+#   (id, lat, lon, street, hump, number of W10-5 signs, paved, incidents)
+# where each incident is (year, vehicle, what it was doing, killed, injured).
 HAZARDS = [
     ("SYN0001A", 37.6872, -97.3301, "Synthetic Hump Rd", "Y", "2", "Y",
      [(2019, "Truck-trailer", "Stalled or stuck on crossing", 0, 0),
@@ -62,9 +77,9 @@ HAZARDS = [
 ]
 
 
-# FRA turning/stopping fields for some hand-placed crossings, by TURN_STOP_COLS:
+# What is near some of those crossings, in the order of TURN_STOP_COLS:
 # HwyNear, HwynDist, HwynrSig, HwyTrafSignl, Intrprmp, PrempType, HwtrfPsig,
-# HwtrfPsigsdis, Gates
+# HwtrfPsigsdis, Gates. For the yes/no fields, "1" is yes and "2" is no.
 TURN_STOP = {
     # Intersection 40 ft from a gated crossing: tight turn.
     "SYN0008H": ["1", "40", "2", "2", "1", "", "2", "", "2"],
@@ -80,7 +95,9 @@ TURN_STOP = {
     "SYN0015Q": ["1", "90", "1", "2", "2", "1", "2", "", "2"],
 }
 
-# Synthetic NBI structures on the demo trip:
+# -------------------------------------------------------- invented bridges
+
+# Structures on the demo trip. Clearances and lengths are meters:
 # (number, lat, lon, carried, crosses, under_m, over_m, length_m)
 STRUCTURES = [
     ("SYNB0001", 37.6501, -97.4400, "SYNTHETIC RR", "SYNTHETIC RD", "3.86", "99.99", "12"),
@@ -97,7 +114,11 @@ NBI_HEADER = [
 
 
 def dms(value, digits):
-    """Decimal degrees to NBI DDMMSSss / DDDMMSSss."""
+    """Write decimal degrees the NBI's way, as DDMMSSss or DDDMMSSss.
+
+    This is the reverse of structures.nbi_coord(). digits is 8 for latitude
+    and 9 for longitude.
+    """
     v = abs(value)
     d = int(v)
     m = int((v - d) * 60)
@@ -119,18 +140,19 @@ def write_nbi():
     return len(rows)
 
 
-def offset(lat, lon, north_m, east_m):
-    import math
+# ---------------------------------------------------- invented OpenStreetMap
 
+def offset(lat, lon, north_m, east_m):
+    """The point so many meters north and east of another."""
     return (lat + north_m / 111320.0,
             lon + east_m / (111320.0 * math.cos(math.radians(lat))))
 
 
 def synthetic_osm():
-    """Overpass-shaped JSON for two hand-placed crossings, so the OSM step can
-    be tried offline. Node ids are negative so they can't be real OSM ids."""
-    import math
+    """Roads around two of the crossings, in the layout Overpass replies with.
 
+    Ids are negative, so they can't be real OSM ids.
+    """
     els = []
     ids = iter(range(-1, -1000, -1))
 
@@ -171,8 +193,10 @@ def synthetic_osm():
     return {"version": 0.6, "generator": "railxing SYNTHETIC sample", "elements": els}
 
 
+# --------------------------------------------------------- write the files
+
 def main():
-    rng = random.Random(57)
+    rng = random.Random(57)  # the fixed seed
     inv_rows, inc_rows = [], []
     for cid, lat, lon, street, hump, w105, paved, incs in HAZARDS:
         closed = "Y" if cid == "SYN0006F" else "N"
@@ -182,7 +206,9 @@ def main():
                          "7", "12", "40", "1", "2400", "15"] + TURN_STOP.get(cid, [""] * len(TURN_STOP_COLS)))
         for year, user, pos, k, i in incs:
             inc_rows.append([cid, f"{year}-06-15", year, user, pos, k, i])
-    # Background of ordinary crossings along a few synthetic rail lines.
+
+    # Ordinary crossings along six east-west rail lines. The order of the rng
+    # calls matters: moving one changes every number drawn after it.
     n = 8
     for line in range(6):
         lat0 = 37.55 + line * 0.05

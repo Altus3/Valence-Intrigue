@@ -1,16 +1,31 @@
+/*
+ * The look of the app: a panel on the left, and the map filling the rest.
+ *
+ * Colors with meaning are defined once, just below, as variables. map.js reads
+ * --high, --medium, --low and --none from here too, so changing one of them
+ * updates the badges, the legend and the map markers together.
+ */
+
 :root {
+  /* Risk levels */
   --high: #c62828;
   --medium: #e67700;
   --low: #d4a900;
   --none: #6b7280;
+
+  /* Text, borders and the main button */
   --ink: #1f2328;
   --muted: #5f6873;
   --line: #e3e6ea;
   --accent: #1d4ed8;
+
   font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   color: var(--ink);
 }
 
+/* ---------- Page layout ---------- */
+
+/* Count padding and borders as part of an element's width. */
 * { box-sizing: border-box; }
 html, body { margin: 0; height: 100%; }
 body { display: flex; }
@@ -28,6 +43,8 @@ body { display: flex; }
 #map { flex: 1; height: 100%; }
 #map.picking { cursor: crosshair; }
 
+/* ---------- Text and messages ---------- */
+
 h1 { margin: 0; font-size: 22px; letter-spacing: -0.01em; }
 h2 { font-size: 15px; margin: 18px 0 8px; }
 .tag { margin: 2px 0 12px; color: var(--muted); font-size: 14px; }
@@ -35,6 +52,8 @@ h2 { font-size: 15px; margin: 18px 0 8px; }
 .warn { color: var(--high); }
 .ok { color: #1a7f37; font-size: 14px; }
 .status { font-size: 13px; padding: 10px; background: #f6f8fa; border-radius: 8px; line-height: 1.6; }
+
+/* ---------- Route form ---------- */
 
 form { margin-top: 14px; display: grid; gap: 10px; }
 form > label { font-size: 13px; font-weight: 600; display: grid; gap: 4px; }
@@ -56,12 +75,16 @@ button.pick { font-size: 12px; padding: 6px 8px; }
 #plan:disabled { opacity: 0.6; cursor: wait; }
 .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
 .file { font-size: 13px; color: var(--accent); cursor: pointer; }
+/* The browser's own file button is hidden. Clicking its label still opens it. */
 .file input { display: none; }
 .profile { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; font-size: 13px; display: grid; gap: 4px; }
 .profile legend { font-weight: 600; padding: 0 4px; }
 
+/* The line under the form. setMessage() in panel.js fills it in. */
 #message { font-size: 13px; margin-top: 10px; min-height: 1em; color: var(--muted); }
 #message.error { color: var(--high); }
+
+/* ---------- Risk level badges ---------- */
 
 .badge {
   display: inline-block; font-size: 11px; font-weight: 700; line-height: 1;
@@ -72,14 +95,19 @@ button.pick { font-size: 12px; padding: 6px 8px; }
 .badge.low { background: var(--low); color: #2b2300; }
 .badge.none { background: var(--none); }
 
+/* ---------- Route cards ---------- */
+
 .route-card {
   display: block; width: 100%; text-align: left; margin-top: 8px; padding: 10px;
   border: 1px solid var(--line); border-radius: 8px;
 }
+/* The border is 1px thicker, so the padding is 1px less to stop the card moving. */
 .route-card.selected { border: 2px solid var(--accent); padding: 9px; }
 .route-title { font-weight: 700; display: flex; gap: 8px; align-items: center; }
 .best { font-size: 11px; font-weight: 600; color: #1a7f37; background: #dafbe1; padding: 2px 6px; border-radius: 10px; }
 .counts { display: flex; gap: 6px; align-items: center; margin-top: 6px; flex-wrap: wrap; }
+
+/* ---------- Alert labels in popups ---------- */
 
 .alerts { display: flex; gap: 4px; flex-wrap: wrap; margin: 4px 0 2px; }
 .alert {
@@ -89,22 +117,29 @@ button.pick { font-size: 12px; padding: 6px 8px; }
 .alert.turn { background: #fff1e5; border-color: #f5c9a3; color: #8a3b00; }
 .alert.storage { background: #fdecec; border-color: #f2b8b8; color: #8f1d1d; }
 
+/* ---------- Hazard list ---------- */
+
 .xings { list-style: none; padding: 0; margin: 0; }
 .xings li {
   display: grid; grid-template-columns: 58px 1fr; gap: 8px; padding: 8px 4px;
   border-bottom: 1px solid var(--line); font-size: 13px; cursor: pointer;
 }
 .xings li:hover { background: #f6f8fa; }
+/* tabular-nums makes every digit the same width, so the miles line up. */
 .mile { font-variant-numeric: tabular-nums; color: var(--muted); font-size: 12px; padding-top: 3px; }
 .reasons { color: var(--muted); font-size: 12px; margin-top: 3px; }
 
 footer { margin-top: 20px; font-size: 11px; color: var(--muted); line-height: 1.5; }
+
+/* ---------- Map popups ---------- */
 
 .pop { font-size: 13px; max-width: 280px; }
 .pop-head { display: flex; gap: 6px; align-items: center; margin-bottom: 4px; }
 .pop ul { margin: 6px 0; padding-left: 18px; }
 .pop .scores { color: var(--muted); font-size: 12px; margin-top: 4px; }
 .pop .facts { border-top: 1px solid var(--line); padding-top: 6px; margin-top: 6px; color: var(--muted); font-size: 12px; }
+
+/* ---------- Map legend ---------- */
 
 #legend {
   position: absolute; right: 12px; bottom: 24px; z-index: 1000; background: #fff;
@@ -117,17 +152,23 @@ footer { margin-top: 20px; font-size: 11px; color: var(--muted); line-height: 1.
 .dot.low { background: var(--low); }
 .dot.none { background: var(--none); }
 
+/* ---------- Phones: map on top, panel below ---------- */
+
 @media (max-width: 760px) {
   body { flex-direction: column-reverse; }
   #panel { width: 100%; height: 50%; border-right: 0; border-top: 1px solid var(--line); }
   #map { height: 50%; }
 }
 
-/* Marker shapes: circle = rail crossing, square = structure, diamond = turn */
+/* ---------- Marker shapes ----------
+ * circle = rail crossing, square = structure, diamond = turn.
+ * Used on the map, in the legend and beside the filters. */
+
 .sym { display: inline-block; width: 10px; height: 10px; border: 1.5px solid #fff; box-shadow: 0 0 0 1px rgba(0,0,0,.35); vertical-align: -1px; }
 .sym.circle { border-radius: 50%; }
 .sym.square { border-radius: 2px; }
 .sym.diamond { transform: rotate(45deg) scale(0.85); }
+/* On the selected route */
 .sym.em { border: 2px solid #111; box-shadow: none; }
 .sym.high { background: var(--high); }
 .sym.medium { background: var(--medium); }
@@ -135,11 +176,18 @@ footer { margin-top: 20px; font-size: 11px; color: var(--muted); line-height: 1.
 .sym.none { background: var(--none); }
 #legend .shapes { display: flex; gap: 6px; align-items: center; }
 #legend .shapes.first { margin-top: 4px; border-top: 1px solid var(--line); padding-top: 5px; }
+
+/* ---------- Start and end pins ----------
+ * A square with three round corners, tilted so the fourth points down. The
+ * letter inside is tilted back to stay upright. */
+
 .pin {
   display: grid; place-items: center; width: 26px; height: 26px; border-radius: 50% 50% 50% 0;
   transform: rotate(-45deg); background: var(--ink); color: #fff; font: 700 12px system-ui; box-shadow: 0 1px 3px rgba(0,0,0,.4);
 }
 .pin b { transform: rotate(45deg); }
+
+/* ---------- Hazard filters and tags ---------- */
 
 .filters { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 12px; margin-bottom: 6px; }
 .filters label { display: flex; align-items: center; gap: 5px; cursor: pointer; }

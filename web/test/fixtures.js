@@ -1,17 +1,26 @@
-// Builds OSRM-shaped route responses for tests and the offline browser check.
-// legs: [{ name, ref?, points: [[lat, lon], ...], junctions?: [[lat, lon, legs], ...] }]
-// Consecutive legs share their joining point.
+// Stand-ins for the real router, so tests can run offline and always get the
+// same answer. (Test data like this is called a "fixture".)
+//
+// osrmRoute() takes a simple description of a trip and produces a reply in the
+// same shape as OSRM's:
+//
+//   legs: [{ name, ref?, type?, points: [[lat, lon], ...],
+//            junctions?: [[lat, lon, number of roads that meet], ...] }]
+//
+// Each leg must start where the one before it ended.
 
 import { bearing, haversine, signedDeflection } from "../src/geo.js";
 
 const lonlat = ([lat, lon]) => [lon, lat];
 
+// Total length of a line, in meters.
 function length(points) {
   let d = 0;
   for (let i = 1; i < points.length; i++) d += haversine(points[i - 1], points[i]);
   return d;
 }
 
+// OSRM's word for a turn of this many degrees. Positive is to the right.
 function modifier(signed) {
   const a = Math.abs(signed);
   if (a >= 150) return "uturn";
@@ -49,6 +58,7 @@ export function osrmRoute(legs) {
     });
     prevBearing = bearing(p[p.length - 2], p[p.length - 1]);
   }
+  // OSRM always finishes with an "arrive" step that has no length.
   const last = legs[legs.length - 1].points.at(-1);
   steps.push({
     name: legs[legs.length - 1].name, distance: 0,
@@ -66,7 +76,9 @@ export function osrmRoute(legs) {
   };
 }
 
-// The synthetic sample's demo trip across "Wichita" (see pipeline/sample).
+// The demo trip through the sample data (see pipeline/sample/make_sample.py).
+// Route A runs into nearly every kind of hazard. Route B goes around them all,
+// so the app should recommend B.
 export function sampleOsrmResponse() {
   const a = osrmRoute([
     { name: "Synthetic Rd", points: [[37.6501, -97.5], [37.6501, -97.3301]],

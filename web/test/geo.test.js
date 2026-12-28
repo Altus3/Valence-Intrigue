@@ -1,11 +1,15 @@
+// Tests for the building blocks: geometry, crossing scores and route files.
+//
+// Run every web test with `npm test`. Each test() is one example of how the
+// code should behave, so these are also a good place to see how it is used.
+
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import {
-  haversine, pointToSegment, tilesForRoute, matchCrossings, effectiveLevel, effectiveScore, levelFor,
-  alertsFor,
-} from "../src/geo.js";
+import { haversine, matchToRoute, pointToSegment, tilesForRoute } from "../src/geo.js";
 import { parseRouteFile } from "../src/routefile.js";
+import { alertsFor, effectiveLevel, effectiveScore, levelFor } from "../src/scoring.js";
 
+// ---------------------------------------------------------------- geometry
 test("haversine: one degree of latitude is ~111 km", () => {
   const d = haversine([37, -97], [38, -97]);
   assert.ok(Math.abs(d - 111195) < 200, d);
@@ -30,27 +34,28 @@ test("tilesForRoute covers buffered tiles and long segments", () => {
   assert.ok(edge.includes("38_-98"), "buffer reaches the tile to the north");
 });
 
-test("matchCrossings keeps crossings in buffer, ordered along route", () => {
+test("matchToRoute keeps crossings in buffer, ordered along route", () => {
   const route = [[37, -97.1], [37, -97.0], [37.1, -97.0]];
   const crossings = [
     { id: "far", la: 37.01, lo: -97.05 },     // ~1.1 km off
     { id: "second", la: 37.05, lo: -97.0001 }, // on the northbound leg
     { id: "first", la: 37.0001, lo: -97.08 },  // ~11 m off the first leg
   ];
-  const m = matchCrossings(route, crossings, 30);
-  assert.deepEqual(m.map((x) => x.crossing.id), ["first", "second"]);
+  const m = matchToRoute(route, crossings, 30);
+  assert.deepEqual(m.map((x) => x.record.id), ["first", "second"]);
   assert.ok(m[0].offset < 15);
   assert.ok(m[1].along > m[0].along);
   // along: 0.1 deg lon at 37N (~8.88 km) + 0.05 deg lat (~5.56 km)
   assert.ok(Math.abs(m[1].along - 14440) < 100, m[1].along);
 });
 
-test("matchCrossings reports each crossing once", () => {
+test("matchToRoute reports each crossing once", () => {
   const route = [[37, -97.1], [37, -97.0], [37, -97.1]]; // doubles back
-  const m = matchCrossings(route, [{ id: "x", la: 37, lo: -97.05 }], 30);
+  const m = matchToRoute(route, [{ id: "x", la: 37, lo: -97.05 }], 30);
   assert.equal(m.length, 1);
 });
 
+// ---------------------------------------------------------------- crossing scores
 test("trailer profile: clearance counts half for standard trailers", () => {
   const sign = { cl: 40, sk: 0 };
   assert.equal(effectiveLevel(sign, "low"), "medium");
@@ -58,17 +63,6 @@ test("trailer profile: clearance counts half for standard trailers", () => {
   const strikes = { cl: 0, sk: 60 };
   assert.equal(effectiveLevel(strikes, "standard"), "high");
   assert.equal(levelFor(0), "none");
-});
-
-test("parseRouteFile reads GPX tracks and GeoJSON lines", () => {
-  const gpx = `<?xml version="1.0"?><gpx><trk><trkseg>
-    <trkpt lat="37.1" lon="-97.1"></trkpt><trkpt lat="37.2" lon="-97.2"/></trkseg></trk></gpx>`;
-  assert.deepEqual(parseRouteFile(gpx, "r.gpx"), [[37.1, -97.1], [37.2, -97.2]]);
-  const gj = JSON.stringify({
-    type: "FeatureCollection",
-    features: [{ type: "Feature", geometry: { type: "LineString", coordinates: [[-97.1, 37.1], [-97.2, 37.2]] } }],
-  });
-  assert.deepEqual(parseRouteFile(gj, "r.geojson"), [[37.1, -97.1], [37.2, -97.2]]);
 });
 
 test("tight-turn and stop-past-tracks scores raise the level for every trailer", () => {
@@ -91,4 +85,16 @@ test("alertsFor lists each hazard type at medium or worse", () => {
   assert.deepEqual(alertsFor(c, "low"), ["clearance", "turn"]);
   assert.deepEqual(alertsFor(c, "standard"), ["clearance", "turn"]);
   assert.deepEqual(alertsFor({ cl: 40 }, "standard"), []);
+});
+
+// ---------------------------------------------------------------- route files
+test("parseRouteFile reads GPX tracks and GeoJSON lines", () => {
+  const gpx = `<?xml version="1.0"?><gpx><trk><trkseg>
+    <trkpt lat="37.1" lon="-97.1"></trkpt><trkpt lat="37.2" lon="-97.2"/></trkseg></trk></gpx>`;
+  assert.deepEqual(parseRouteFile(gpx, "r.gpx"), [[37.1, -97.1], [37.2, -97.2]]);
+  const gj = JSON.stringify({
+    type: "FeatureCollection",
+    features: [{ type: "Feature", geometry: { type: "LineString", coordinates: [[-97.1, 37.1], [-97.2, 37.2]] } }],
+  });
+  assert.deepEqual(parseRouteFile(gj, "r.geojson"), [[37.1, -97.1], [37.2, -97.2]]);
 });

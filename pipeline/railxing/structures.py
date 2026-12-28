@@ -1,163 +1,213 @@
-"""Low vertical clearances at bridges and overpasses, from the FHWA National
-Bridge Inventory (NBI).
+"""Step 3 of the pipeline: find low bridges and overpasses.
 
     python -m railxing.structures --nbi raw/nbi.txt --out ../web/public/data
 
-Every NBI structure is one "route on" record (record type 1) plus one record
-per route that passes underneath (type 2, or A-Z). For a truck the relevant
-numbers are:
+The source is the FHWA's National Bridge Inventory (NBI). For a truck, a
+bridge can be too low in two different ways:
 
-* under clearance: room for traffic passing beneath the structure. Item 54B
-  when item 54A is H (highway beneath), and item 10 on the under-records.
-* over clearance: room for traffic driving across it, such as through a
-  truss or a covered bridge. Item 53 (99.99 = no restriction).
+* under clearance: the room for traffic passing beneath it.
+* over clearance: the room for traffic driving across it, where there is
+  something overhead such as a steel truss or a covered bridge's roof.
 
-Only structures with some clearance below --max-ft (default 18 ft) are kept:
-anything taller is not a hazard even for most permitted oversize loads.
+How the file is organized
+-------------------------
+One bridge can take up several rows. A row's "record type" says which:
 
-Output under OUT/structures/:
-    meta.json            counts, tile list
-    index.json           structures under 14 ft 6 in, drawn at all zooms
-    tiles/LAT_LON.json   every kept structure, in 1-degree tiles
+    1           the road carried on the bridge. One per bridge.
+    2, or A-Z   a road passing underneath. One row for each.
+
+So read_structures() gathers all the rows of a bridge before judging it.
+
+Clearances are meters in the file and inches everywhere after it is read,
+because US drivers and signs use feet and inches.
+
+Writes, under OUT/structures/:
+
+    meta.json           counts and the list of tiles
+    index.json          structures under 14 ft 6 in, shown at any zoom
+    tiles/LAT_LON.json  every structure we kept, in 1-degree squares
 """
 
 import argparse
 import csv
 import datetime as dt
-import json
 import os
 import sys
 from collections import defaultdict
 
 from . import codes
-from .build import TILE_DEG, tile_key, valid_coords
+from .build import write_json, write_tiles
 from .columns import Row, resolve
 from .config import NBI_COLUMNS
+from .geo import TILE_DEG, tile_key, valid_coords
 
-M_TO_IN = 39.3701
-UNLIMITED_M = 30          # 99.99 m and other filler values
+IN_PER_M = 39.3701
+UNLIMITED_M = 30           # the file uses 99.99 and similar to mean "no limit"
 INDEX_MAX_IN = 14 * 12 + 6
 
+# What the digit in "route prefix" (item 5B) stands for.
+ROUTE_PREFIXES = {"1": "I", "2": "US", "3": "SR", "4": "CR", "5": "CITY"}
 
-def unquote(v):
-    v = (v or "").strip()
+
+# ------------------------------------------------------- reading NBI values
+
+def unquote(value):
+    """Trim spaces and one pair of surrounding single quotes."""
+    v = (value or "").strip()
     if len(v) >= 2 and v[0] == v[-1] == "'":
         v = v[1:-1].strip()
     return v
 
 
 def clearance_in(value):
-    """NBI clearance (metres, XX.XX, or 4 digits with implied decimals) to
-    inches. None when unlimited, zero or missing."""
+    """Convert a clearance to inches. None if unlimited, zero or missing.
+
+    The file has meters, either as "4.11" or as "0411" with the decimal point
+    left out.
+    """
     v = unquote(value)
     if not v:
         return None
     try:
-        m = float(v) if "." in v else int(v) / 100
+        meters = float(v) if "." in v else int(v) / 100
     except ValueError:
         return None
-    if m <= 0 or m >= UNLIMITED_M:
+    if meters <= 0 or meters >= UNLIMITED_M:
         return None
-    return round(m * M_TO_IN, 1)
+    return round(meters * IN_PER_M, 1)
 
 
 def nbi_coord(value, is_lon):
-    """Item 16 DDMMSSss / item 17 DDDMMSSss to decimal degrees. Also accepts
-    plain decimal degrees."""
+    """Convert an NBI latitude or longitude to decimal degrees.
+
+    The NBI runs degrees, minutes and seconds together. Latitude "37390036"
+    is 37 degrees, 39 minutes, 00.36 seconds. Longitude has a third digit for
+    degrees and no minus sign, although the US is west (negative). Ordinary
+    decimal degrees are accepted too.
+    """
     v = unquote(value)
     if not v:
         return None
     if "." in v:
         try:
-            d = abs(float(v))
+            degrees = abs(float(v))
         except ValueError:
             return None
-        if d <= 180:
-            return -d if is_lon else d
-        v = v.split(".")[0]
+        if degrees <= 180:
+            return -degrees if is_lon else degrees
+        v = v.split(".")[0]  # too big for degrees, so it is the packed form
     if not v.isdigit():
         return None
-    v = v.zfill(9 if is_lon else 8)
-    deg_len = 3 if is_lon else 2
-    deg = int(v[:deg_len])
-    mins = int(v[deg_len:deg_len + 2])
-    secs = int(v[deg_len + 2:]) / 100
-    if mins >= 60 or secs >= 60:
+
+    degree_digits = 3 if is_lon else 2
+    v = v.zfill(degree_digits + 6)  # put back any leading zeros that were lost
+    degrees = int(v[:degree_digits])
+    minutes = int(v[degree_digits:degree_digits + 2])
+    seconds = int(v[degree_digits + 2:]) / 100
+    if minutes >= 60 or seconds >= 60:
         return None
-    d = deg + mins / 60 + secs / 3600
-    return -d if is_lon else d
+    result = degrees + minutes / 60 + seconds / 3600
+    return -result if is_lon else result
 
 
 def route_ref(prefix, number):
-    """Item 5B/5D to a short reference like 'I 35' or 'US 81'."""
-    names = {"1": "I", "2": "US", "3": "SR", "4": "CR", "5": "CITY"}
-    p = names.get(unquote(prefix), "")
-    n = unquote(number).lstrip("0")
-    if not n:
+    """Make a short road name such as "I 35", or "" if there is no number."""
+    number = unquote(number).lstrip("0")
+    if not number:
         return ""
-    return f"{p} {n}".strip()
+    return f"{ROUTE_PREFIXES.get(unquote(prefix), '')} {number}".strip()
 
+
+# --------------------------------------------------------- reading the file
 
 def open_nbi(path):
-    """NBI delimited files quote text with single quotes; older ones use double."""
+    """Open an NBI file. Most quote text with ' but some use the usual "."""
     f = open(path, newline="", encoding="utf-8-sig", errors="replace")
-    first = f.readline()
+    first_line = f.readline()
     f.seek(0)
-    quote = "'" if first.lstrip().startswith("'") or ",'" in first else '"'
+    quote = "'" if first_line.lstrip().startswith("'") or ",'" in first_line else '"'
     return f, csv.DictReader(f, quotechar=quote)
 
 
 def read_structures(path, log=print):
-    f, reader = open_nbi(path)
-    header = [unquote(h) for h in (reader.fieldnames or [])]
-    reader.fieldnames = header
-    cols = resolve(header, NBI_COLUMNS)
-    log("NBI columns", cols)
-    for req in ("structure", "latitude", "longitude"):
-        if not cols[req]:
-            raise SystemExit(f"{path}: no {req} column found; see railxing.build --print-columns")
-    by_id = defaultdict(lambda: {"under": [], "over": None, "under_refs": [], "len": None})
-    with f:
-        for raw in reader:
-            r = Row(raw, cols)
-            sid = unquote(r["structure"])
-            if not sid:
-                continue
-            key = f"{unquote(r['state'])}-{sid}"
-            s = by_id[key]
-            s["id"] = key
-            if unquote(r["status"]).upper() == "K":
-                s["closed"] = True
-            rt = unquote(r["record_type"]).upper() or "1"
-            lat = nbi_coord(r["latitude"], False)
-            lon = nbi_coord(r["longitude"], True)
-            if "lat" not in s and lat is not None and lon is not None:
-                coords = valid_coords(lat, lon)
-                if coords:
-                    s["lat"], s["lon"] = coords
-            if rt == "1":
-                s["carried"] = unquote(r["carried"])
-                s["features"] = unquote(r["features"])
-                s["location"] = unquote(r["location"])
-                s["len"] = codes.parse_float(unquote(r["length_m"]))
-                s["over"] = clearance_in(r["over_clearance"])
-                if unquote(r["under_ref"]).upper() == "H":
-                    u = clearance_in(r["under_clearance"])
-                    if u:
-                        s["under"].append(u)
-                s["rail_under"] = unquote(r["under_ref"]).upper() == "R"
-            else:
-                u = clearance_in(r["min_clearance"])
-                if u:
-                    s["under"].append(u)
-                ref = route_ref(r["route_prefix"], r["route_number"])
-                if ref:
-                    s["under_refs"].append(ref)
-                s.setdefault("features", unquote(r["features"]))
-    return by_id
+    """Read the file and gather each bridge's rows into one dict.
 
+    Returns {id: structure}. Structure numbers are unique only within a
+    state, so the id is "state-number".
+    """
+    f, reader = open_nbi(path)
+    with f:
+        header = [unquote(h) for h in (reader.fieldnames or [])]
+        reader.fieldnames = header
+        cols = resolve(header, NBI_COLUMNS)
+        log("NBI columns", cols)
+        for required in ("structure", "latitude", "longitude"):
+            if not cols[required]:
+                raise SystemExit(f"{path}: no {required} column found; see railxing.build --print-columns")
+
+        structures = defaultdict(lambda: {"under": [], "over": None, "under_refs": [], "len": None})
+        for raw in reader:
+            row = Row(raw, cols)
+            number = unquote(row["structure"])
+            if not number:
+                continue
+            key = f"{unquote(row['state'])}-{number}"
+            s = structures[key]
+            s["id"] = key
+            _add_common_fields(s, row)
+            if (unquote(row["record_type"]).upper() or "1") == "1":
+                _add_road_on_bridge(s, row)
+            else:
+                _add_road_underneath(s, row)
+    return structures
+
+
+def _add_common_fields(s, row):
+    """Status and location, which any of the bridge's rows may supply."""
+    if unquote(row["status"]).upper() == "K":  # K = closed to all traffic
+        s["closed"] = True
+    if "lat" not in s:
+        coords = valid_coords(nbi_coord(row["latitude"], False), nbi_coord(row["longitude"], True))
+        if coords:
+            s["lat"], s["lon"] = coords
+
+
+def _add_road_on_bridge(s, row):
+    """Record type 1: describes the bridge itself."""
+    s["carried"] = unquote(row["carried"])
+    s["features"] = unquote(row["features"])
+    s["location"] = unquote(row["location"])
+    s["len"] = codes.parse_float(unquote(row["length_m"]))
+    s["over"] = clearance_in(row["over_clearance"])
+    # The under clearance could be measured above a road or a railroad. It
+    # matters to trucks only if it is a road (H, for highway).
+    if unquote(row["under_ref"]).upper() == "H":
+        _add_under_clearance(s, row["under_clearance"])
+
+
+def _add_road_underneath(s, row):
+    """Record type 2 or A-Z: describes one road passing below."""
+    _add_under_clearance(s, row["min_clearance"])
+    ref = route_ref(row["route_prefix"], row["route_number"])
+    if ref:
+        s["under_refs"].append(ref)
+    s.setdefault("features", unquote(row["features"]))
+
+
+def _add_under_clearance(s, value):
+    inches = clearance_in(value)
+    if inches:
+        s["under"].append(inches)
+
+
+# ------------------------------------------------------------------ output
 
 def compact(s):
+    """Make the small record sent to the browser.
+
+    As in build.compact, keys are short and empty values are left out. The
+    keys are listed in docs/DEVELOPER_GUIDE.md.
+    """
     rec = {"id": s["id"], "la": round(s["lat"], 6), "lo": round(s["lon"], 6)}
     if s["under"]:
         rec["u"] = min(s["under"])
@@ -173,8 +223,18 @@ def compact(s):
     return rec
 
 
+def lowest_clearance(s):
+    """The bridge's smallest clearance, over or under, in inches. None if unknown."""
+    known = s["under"] + ([s["over"]] if s.get("over") else [])
+    return min(known, default=None)
+
+
 def build(nbi, out, max_ft=18, log=print):
-    max_in = max_ft * 12
+    """Write every open structure lower than max_ft, and return meta.json's contents.
+
+    The 18 ft default is taller than even most oversize loads that travel
+    under a permit, so anything above it is no hazard.
+    """
     structures = read_structures(nbi, log)
     tiles = defaultdict(list)
     index = []
@@ -182,21 +242,15 @@ def build(nbi, out, max_ft=18, log=print):
     for s in structures.values():
         if s.get("closed") or "lat" not in s:
             continue
-        lows = [c for c in (s["under"] + ([s["over"]] if s.get("over") else [])) if c and c < max_in]
-        if not lows:
+        lowest = lowest_clearance(s)
+        if lowest is None or lowest >= max_ft * 12:
             continue
+        kept += 1
         rec = compact(s)
         tiles[tile_key(s["lat"], s["lon"])].append(rec)
-        if min(lows) <= INDEX_MAX_IN:
+        if lowest <= INDEX_MAX_IN:
             index.append(rec)
-        kept += 1
-    base = os.path.join(out, "structures")
-    os.makedirs(os.path.join(base, "tiles"), exist_ok=True)
-    for key, recs in tiles.items():
-        with open(os.path.join(base, "tiles", f"{key}.json"), "w") as fh:
-            json.dump(recs, fh, separators=(",", ":"))
-    with open(os.path.join(base, "index.json"), "w") as fh:
-        json.dump(index, fh, separators=(",", ":"))
+
     meta = {
         "generated": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
         "source": os.path.basename(nbi),
@@ -208,8 +262,11 @@ def build(nbi, out, max_ft=18, log=print):
         "indexed": len(index),
         "max_ft": max_ft,
     }
-    with open(os.path.join(base, "meta.json"), "w") as fh:
-        json.dump(meta, fh, indent=1)
+
+    folder = os.path.join(out, "structures")
+    write_tiles(folder, tiles)
+    write_json(os.path.join(folder, "index.json"), index)
+    write_json(os.path.join(folder, "meta.json"), meta, readable=True)
     log(f"{kept} of {len(structures)} structures have a clearance under {max_ft} ft; "
         f"{len(index)} under 14 ft 6 in")
     return meta
@@ -221,7 +278,7 @@ def main(argv=None):
     p.add_argument("--out", default=os.path.join("..", "web", "public", "data"))
     p.add_argument("--max-ft", type=float, default=18)
     a = p.parse_args(argv)
-    build(a.nbi, a.out, a.max_ft, lambda *x: print(*x, file=sys.stderr))
+    build(a.nbi, a.out, a.max_ft, lambda *parts: print(*parts, file=sys.stderr))
 
 
 if __name__ == "__main__":

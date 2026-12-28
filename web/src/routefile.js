@@ -1,42 +1,48 @@
-// Read a route exported from a truck navigation or planning tool.
-// Supports GPX (tracks, routes) and GeoJSON (LineString / MultiLineString).
-// Returns [[lat, lon], ...].
+// Reads a route saved from a truck navigation or planning tool.
+//
+// Two common formats are supported, and both give an array of [lat, lon]:
+//   GPX      XML, used by most GPS devices
+//   GeoJSON  JSON, used by most mapping software
 
 export function parseRouteFile(text, name = "") {
   const trimmed = text.trim();
-  if (/\.(geo)?json$/i.test(name) || trimmed.startsWith("{")) return parseGeoJSON(JSON.parse(trimmed));
-  return parseGPX(trimmed);
+  const isJson = /\.(geo)?json$/i.test(name) || trimmed.startsWith("{");
+  return isJson ? parseGeoJSON(JSON.parse(trimmed)) : parseGPX(trimmed);
 }
 
+// We need only the lat and lon of each point, so two small patterns do the
+// job. Unlike the browser's XML parser, they also work in the Node tests.
 function parseGPX(text) {
-  const pts = [];
-  // trkpt (tracks) first; fall back to rtept (routes)
+  // A GPX file may hold a track (trkpt, the detailed line) and a route
+  // (rtept, just the main waypoints). Use the track if there is one.
   for (const tag of ["trkpt", "rtept"]) {
-    const re = new RegExp(`<${tag}\\b([^>]*)>`, "g");
-    let m;
-    while ((m = re.exec(text))) {
-      const lat = /lat\s*=\s*["']([-\d.eE+]+)["']/.exec(m[1]);
-      const lon = /lon\s*=\s*["']([-\d.eE+]+)["']/.exec(m[1]);
-      if (lat && lon) pts.push([parseFloat(lat[1]), parseFloat(lon[1])]);
+    const points = [];
+    for (const [, attributes] of text.matchAll(new RegExp(`<${tag}\\b([^>]*)>`, "g"))) {
+      const lat = /lat\s*=\s*["']([-\d.eE+]+)["']/.exec(attributes);
+      const lon = /lon\s*=\s*["']([-\d.eE+]+)["']/.exec(attributes);
+      if (lat && lon) points.push([parseFloat(lat[1]), parseFloat(lon[1])]);
     }
-    if (pts.length) break;
+    if (points.length >= 2) return points;
+    if (points.length) break;
   }
-  if (pts.length < 2) throw new Error("No track or route points found in GPX file");
-  return pts;
+  throw new Error("No track or route points found in GPX file");
 }
 
-function parseGeoJSON(gj) {
-  const lines = [];
-  const visit = (g) => {
-    if (!g) return;
-    if (g.type === "FeatureCollection") g.features.forEach((f) => visit(f.geometry));
-    else if (g.type === "Feature") visit(g.geometry);
-    else if (g.type === "GeometryCollection") g.geometries.forEach(visit);
-    else if (g.type === "LineString") lines.push(g.coordinates);
-    else if (g.type === "MultiLineString") lines.push(...g.coordinates);
-  };
-  visit(gj);
-  const pts = lines.flat().map(([lon, lat]) => [lat, lon]);
-  if (pts.length < 2) throw new Error("No LineString found in GeoJSON file");
-  return pts;
+function parseGeoJSON(geojson) {
+  const points = findLines(geojson).flat().map(([lon, lat]) => [lat, lon]);
+  if (points.length < 2) throw new Error("No LineString found in GeoJSON file");
+  return points;
+}
+
+// GeoJSON can nest: a collection holds features, and each feature holds a
+// geometry. This calls itself on each layer until it reaches the lines.
+function findLines(node) {
+  switch (node?.type) {
+    case "FeatureCollection": return node.features.flatMap((f) => findLines(f.geometry));
+    case "Feature": return findLines(node.geometry);
+    case "GeometryCollection": return node.geometries.flatMap(findLines);
+    case "LineString": return [node.coordinates];
+    case "MultiLineString": return node.coordinates;
+    default: return []; // points, polygons and anything else aren't routes
+  }
 }
